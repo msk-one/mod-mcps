@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "id": "skyrim-example-overhaul",
+  "name": "Skyrim Example Overhaul",
+  "version": "1.2.0",
+  "summary": "Example cross-site mod manifest demonstrating unified publishing to Nexus Mods and ModDB.",
+  "descriptionFile": "README.example.md",
+  "changelogFile": "CHANGELOG.example.md",
+  "license": "MIT",
+  "homepageUrl": "https://github.com/example/skyrim-example-overhaul",
+  "tags": ["gameplay", "overhaul"],
+  "artifact": {
+    "path": "sample-mod-1.2.0.zip",
+    "displayName": "Skyrim Example Overhaul v1.2.0",
+    "category": "main",
+    "releaseType": "release",
+    "archiveExistingFile": true,
+    "updateModVersion": true
+  },
+  "targets": {
+    "nexusmods": {
+      "enabled": true,
+      "gameDomain": "skyrimspecialedition",
+      "modId": "12345",
+      "fileId": "67890",
+      "category": "main"
+    },
+    "moddb": {
+      "enabled": true,
+      "gameDomain": "skyrim",
+      "modSlug": "skyrim-example-overhaul",
+      "category": "main"
+    }
+  }
+}

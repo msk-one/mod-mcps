@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "mod-mcp": {
+      "command": "dotnet",
+      "args": [
+        "/home/obmp/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "NEXUSMODS_API_KEY": "${NEXUSMODS_API_KEY}",
+        "MODMCP_DEFAULT_DRY_RUN": "true"
+      }
+    }
+  }
+}

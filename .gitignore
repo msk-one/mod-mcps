@@ -1,0 +1,20 @@
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+TestResults/
+coverage/
+
+# Local secrets & staging outputs
+.env
+.env.local
+.modmcp/
+*.local.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
