@@ -125,6 +125,18 @@ public sealed record NexusUpdateModFileRequest
     public required string Name { get; init; }
 }
 
+/// <summary>PATCH /mods/{id} body. Fields left null are not sent, so Nexus leaves them as they are.</summary>
+public sealed record NexusEditModRequest
+{
+    [JsonPropertyName("summary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Summary { get; init; }
+
+    [JsonPropertyName("description")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; init; }
+}
+
 public sealed record NexusAddChangelogRequest
 {
     [JsonPropertyName("version")]
