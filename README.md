@@ -20,10 +20,31 @@ Designed for **Claude Code**, **Antigravity**, **Cursor**, **Claude Desktop**, a
 
 | Site | Adapter ID | Read Mod & Files | Create Mod Page | Upload / Push Versions | Changelogs | Per-Site Actions |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Nexus Mods** | `nexusmods` | Official REST v1 + GraphQL v2 + REST v3 | Staged BBCode Kit (`/mods/add`) | **Official API v3** (`<= 100 MiB` single + `> 100 MiB` multipart S3/R2 presigned upload, `finalise`, polling, `POST /mod-files`, `POST /mod-files/{id}/versions`) | **Official API v3** (`POST /mods/{id}/changelogs`) | `upload_blob`, `create_mod_file`, `push_file_version`, `update_mod_file`, `add_changelog`, `list_game_dlcs`, `get_mod_graphql`, `prepare_mod_page_kit` |
+| **Nexus Mods** | `nexusmods` | Official REST v1 + GraphQL v2 + REST v3 | Staged BBCode Kit (`/mods/add`) | **Official API v3** (`<= 100 MiB` single + `> 100 MiB` multipart S3/R2 presigned upload, `finalise`, polling, `POST /mod-files`, `POST /mod-files/{id}/versions`) | **Official API v3** (`POST /mods/{id}/changelogs`) | `upload_blob`, `create_mod_file`, `push_file_version`, `update_mod_file`, `add_changelog`, `list_game_dlcs`, `get_mod_graphql`, `prepare_mod_page_kit`, `get_mod_page`, `diff_mod_description`, `update_mod_description` |
 | **ModDB** | `moddb` | Public HTML + official RSS feeds (respects `robots.txt`; never bypasses CAPTCHA/anti-bot gates) | Staged BBCode Kit (`/mods/add`) | Staged Release Kit (`.modmcp/staging/moddb/{version}/` + `/addfile` deep link) | Staged BBCode News Kit (`/news/add`) | `parse_mod_page`, `list_rss_updates`, `prepare_release_kit`, `validate_archive` |
 
 ---
+
+### Nexus Mods page description
+
+Three Nexus actions keep a mod page's description in a local BBCode file and publish it through `PATCH /v3/mods/{id}`:
+
+- `get_mod_page` reads the page: the description as editor BBCode, its `live_sha256`, and every gallery image with its title and URL. Public mods need no API key. Pass `output_path` to save the description to a file.
+- `diff_mod_description` compares a local BBCode file with the live description. Nexus stores descriptions with a `<br />` after each line break and drops some line breaks around block tags like `[list]` and `[center]`, so the comparison ignores those and reports only lines that render differently.
+- `update_mod_description` replaces the description, the summary (up to 350 characters) or both. A dry run returns the diff and `live_sha256`. A live run needs that value as `expected_live_sha256`. If the page changed since the dry run, it stops without sending anything, so edits made on the website aren't overwritten unseen. After the update it reads the page back and checks it matches the local file.
+
+`update_mod_description` also stops with an error if the description still has a `{{img:...}}` placeholder, so a source file can't go out by mistake. Gallery uploads aren't in the v3 API; upload images on the website, then use `get_mod_page` to collect their URLs.
+
+```bash
+# Save the live description and list gallery image URLs
+dotnet run --project src/ModMcp.Client -c Release -- action nexusmods get_mod_page --args '{"game_domain":"oblivionremastered","mod_id":"5733","output_path":"live.bbcode"}'
+
+# Dry run: review the diff and note live_sha256
+dotnet run --project src/ModMcp.Client -c Release -- action nexusmods update_mod_description --args '{"game_domain":"oblivionremastered","mod_id":"5733","local_path":"dist/description.bbcode"}'
+
+# Publish (needs NEXUSMODS_API_KEY and a seat on the mod's team)
+dotnet run --project src/ModMcp.Client -c Release -- action nexusmods update_mod_description --live --args '{"game_domain":"oblivionremastered","mod_id":"5733","local_path":"dist/description.bbcode","expected_live_sha256":"<live_sha256 from the dry run>"}'
+```
 
 ## Quick Start
 

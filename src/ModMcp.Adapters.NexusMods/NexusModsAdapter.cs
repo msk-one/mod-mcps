@@ -8,10 +8,10 @@ namespace ModMcp.Adapters.NexusMods;
 
 /// <summary>
 /// Nexus Mods adapter combining REST v1 (auth/legacy), GraphQL v2 (rich queries),
-/// REST v3 (official presigned uploads, mod files, versions, changelogs, DLCs),
+/// REST v3 (official presigned uploads, mod files, versions, changelogs, DLCs, mod page description),
 /// and Staged Release Kits for web-only actions (initial mod page creation).
 /// </summary>
-public sealed class NexusModsAdapter : IModSiteAdapter
+public sealed partial class NexusModsAdapter : IModSiteAdapter
 {
     private readonly HttpClient _http;
     private readonly ICredentialResolver _credentials;
@@ -41,7 +41,7 @@ public sealed class NexusModsAdapter : IModSiteAdapter
         CanReadMod = true,
         CanListFiles = true,
         CanCreateModPage = false,
-        CanEditModMetadata = false,
+        CanEditModMetadata = true,
         CanUploadNewFile = true,
         CanPushFileVersion = true,
         CanUpdateChangelog = true,
@@ -50,7 +50,7 @@ public sealed class NexusModsAdapter : IModSiteAdapter
         AuthType = "Personal API Key (apikey header)",
         AuthEnvVar = NexusModsOptions.ApiKeyEnvVar,
         MarkupFormat = "BBCode",
-        Notes = "Official API v3 supports single/multipart file uploads, creating new file entries (POST /mod-files), pushing new versions (POST /mod-files/{id}/versions), renaming files, appending changelogs, and game DLC lookups. Brand-new mod page creation is web-only and handled via a BBCode staging kit."
+        Notes = "Official API v3 supports single/multipart file uploads, creating new file entries (POST /mod-files), pushing new versions (POST /mod-files/{id}/versions), renaming files, appending changelogs, game DLC lookups, and reading or replacing a mod page's description and summary (PATCH /mods/{id}). Gallery image uploads and brand-new mod page creation are web-only; page creation is handled via a BBCode staging kit."
     };
 
     public IReadOnlyList<SiteActionDescriptor> SiteActions { get; } =
@@ -162,7 +162,8 @@ public sealed class NexusModsAdapter : IModSiteAdapter
                 new() { Name = "description_markdown", Type = "string", Required = false, Description = "Markdown README content to convert into Nexus BBCode." },
                 new() { Name = "output_dir", Type = "string", Required = false, Description = "Optional output staging directory." }
             ]
-        }
+        },
+        .. PageActions
     ];
 
     public async Task<AuthStatusResult> ValidateAuthAsync(CancellationToken ct = default)
@@ -793,6 +794,15 @@ public sealed class NexusModsAdapter : IModSiteAdapter
                     Data = JsonSerializer.SerializeToElement(res)
                 };
             }
+
+            case "get_mod_page":
+                return await GetModPageActionAsync(parameters, ct);
+
+            case "diff_mod_description":
+                return await DiffModDescriptionActionAsync(parameters, ct);
+
+            case "update_mod_description":
+                return await UpdateModDescriptionActionAsync(parameters, dryRun, ct);
 
             default:
                 throw new KeyNotFoundException($"Unknown Nexus Mods site action '{actionName}'.");

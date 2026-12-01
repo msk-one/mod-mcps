@@ -115,6 +115,29 @@ public sealed class NexusV3UploadClient
         return await ReadJsonOrThrowAsync(response, $"get mod '{gameDomain}/{gameScopedId}'", ct);
     }
 
+    /// <summary>
+    /// GET /games/{game_domain}/mods/{game_scoped_id}. A credential is optional for this endpoint,
+    /// so a null key sends the request without one.
+    /// </summary>
+    public async Task<JsonElement> GetModPageAsync(string gameDomain, string gameScopedId, string? apiKey, CancellationToken ct = default)
+    {
+        using var message = CreateV3Request(
+            HttpMethod.Get,
+            $"/games/{Uri.EscapeDataString(gameDomain)}/mods/{Uri.EscapeDataString(gameScopedId)}",
+            apiKey);
+        using var response = await _http.SendAsync(message, ct);
+        return await ReadJsonOrThrowAsync(response, $"get mod '{gameDomain}/{gameScopedId}'", ct);
+    }
+
+    /// <summary>PATCH /mods/{id}: replaces the fields present in the request. Returns 204 on success.</summary>
+    public async Task EditModAsync(string modId, NexusEditModRequest request, string apiKey, CancellationToken ct = default)
+    {
+        using var message = CreateV3Request(new HttpMethod("PATCH"), $"/mods/{Uri.EscapeDataString(modId)}", apiKey);
+        message.Content = JsonContent.Create(request);
+        using var response = await _http.SendAsync(message, ct);
+        await ReadJsonOrThrowAsync(response, $"edit mod '{modId}'", ct);
+    }
+
     public async Task<JsonElement> GetModFilesAsync(string modId, string apiKey, CancellationToken ct = default)
     {
         using var message = CreateV3Request(HttpMethod.Get, $"/mods/{Uri.EscapeDataString(modId)}/files", apiKey);
@@ -303,10 +326,13 @@ public sealed class NexusV3UploadClient
         throw new TimeoutException($"Nexus upload '{uploadId}' did not reach state 'available' after {_options.MaxPollAttempts} attempts.");
     }
 
-    private HttpRequestMessage CreateV3Request(HttpMethod method, string relativePath, string apiKey)
+    private HttpRequestMessage CreateV3Request(HttpMethod method, string relativePath, string? apiKey)
     {
         var request = new HttpRequestMessage(method, $"{_options.V3BaseUrl}{relativePath}");
-        request.Headers.Add("apikey", apiKey);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Add("apikey", apiKey);
+        }
         request.Headers.Add("Accept", "application/json");
         request.Headers.UserAgent.ParseAdd(_options.UserAgent);
         return request;
