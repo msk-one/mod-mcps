@@ -15,6 +15,11 @@ public sealed record NexusCreateUploadRequest
 
     [JsonPropertyName("size_bytes")]
     public required long SizeBytes { get; init; }
+
+    /// <summary>Hex MD5 of the file. Required for single-part uploads since 2026-12-01; it binds the presigned URL to this file.</summary>
+    [JsonPropertyName("md5")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Md5 { get; init; }
 }
 
 public sealed record NexusCreateUploadSuccess
@@ -95,6 +100,7 @@ public sealed record NexusCreateModFileVersionRequest
     public required string Name { get; init; }
 
     [JsonPropertyName("description")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Description { get; init; }
 
     [JsonPropertyName("version")]
@@ -104,13 +110,16 @@ public sealed record NexusCreateModFileVersionRequest
     public required string FileCategory { get; init; }
 
     [JsonPropertyName("primary_mod_manager_download")]
-    public bool PrimaryModManagerDownload { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PrimaryModManagerDownload { get; init; }
 
     [JsonPropertyName("allow_mod_manager_download")]
-    public bool AllowModManagerDownload { get; init; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AllowModManagerDownload { get; init; }
 
     [JsonPropertyName("show_requirements_pop_up")]
-    public bool ShowRequirementsPopUp { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ShowRequirementsPopUp { get; init; }
 
     [JsonPropertyName("update_mod_version")]
     public bool UpdateModVersion { get; init; } = true;

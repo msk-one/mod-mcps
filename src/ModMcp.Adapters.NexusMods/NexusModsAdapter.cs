@@ -96,7 +96,10 @@ public sealed partial class NexusModsAdapter : IModSiteAdapter
                 new() { Name = "version", Type = "string", Required = true, Description = "Version string (e.g. 1.2.0)." },
                 new() { Name = "category", Type = "string", Required = false, DefaultValue = "main", Description = "One of: main, optional, miscellaneous." },
                 new() { Name = "update_mod_version", Type = "boolean", Required = false, DefaultValue = "true", Description = "Update mod page version to match." },
-                new() { Name = "archive_existing_file", Type = "boolean", Required = false, DefaultValue = "true", Description = "Move previous file version to Old Files archive." }
+                new() { Name = "archive_existing_file", Type = "boolean", Required = false, DefaultValue = "true", Description = "Move previous file version to Old Files archive." },
+                new() { Name = "description", Type = "string", Required = false, Description = "File description, up to 255 characters. Omit to send none." },
+                new() { Name = "primary_mod_manager_download", Type = "boolean", Required = false, Description = "Make this the page's default download. Omit to keep what the replaced version had." },
+                new() { Name = "allow_mod_manager_download", Type = "boolean", Required = false, Description = "Allow mod manager downloads. Omit to leave it to Nexus." }
             ]
         },
         new()
@@ -468,8 +471,8 @@ public sealed partial class NexusModsAdapter : IModSiteAdapter
                     Description = request.FileDescription,
                     Version = request.Version,
                     FileCategory = category,
-                    PrimaryModManagerDownload = request.PrimaryModManagerDownload,
-                    AllowModManagerDownload = request.AllowModManagerDownload
+                    PrimaryModManagerDownload = request.PrimaryModManagerDownload ?? true,
+                    AllowModManagerDownload = request.AllowModManagerDownload ?? true
                 },
                 apiKey,
                 ct);
@@ -642,9 +645,12 @@ public sealed partial class NexusModsAdapter : IModSiteAdapter
                     Version = version,
                     ArchivePath = archivePath,
                     FileDisplayName = name,
+                    FileDescription = GetOptionalParam(parameters, "description"),
                     Category = category,
                     UpdateModVersion = updateModVersion,
-                    ArchiveExistingFile = archiveExisting
+                    ArchiveExistingFile = archiveExisting,
+                    PrimaryModManagerDownload = GetOptionalBool(parameters, "primary_mod_manager_download"),
+                    AllowModManagerDownload = GetOptionalBool(parameters, "allow_mod_manager_download")
                 }, dryRun, ct);
 
                 return new SiteActionResult
