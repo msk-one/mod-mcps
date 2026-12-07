@@ -3,7 +3,7 @@
     "mod-mcp": {
       "command": "dotnet",
       "args": [
-        "/home/obmp/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll",
+        "/path/to/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll",
         "--transport",
         "stdio"
       ],

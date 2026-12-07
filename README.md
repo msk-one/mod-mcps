@@ -1,119 +1,211 @@
-# ModMCP — Unified Mod Hosting MCP Server & Client
+<h1 align="center">Mod MCP</h1>
 
-**One MCP interface to automate creating, publishing, and maintaining video game mods across mod hosting sites** — built in **.NET 10 (C#)** using the official `ModelContextProtocol` SDK (`stdio` + `Streamable HTTP`).
+<p align="center">
+  <b>An MCP server and command-line client for publishing and maintaining game mods on mod hosting sites. Nexus Mods and ModDB today, with one adapter interface for adding more.</b>
+</p>
 
-Designed for **Claude Code**, **Antigravity**, **Cursor**, **Claude Desktop**, and direct **CLI / CI** automation.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/msk-one/mod-mcps?label=License&color=1558BC" alt="License: Apache 2.0"></a>
+  <a href="https://dotnet.microsoft.com/download/dotnet/10.0"><img src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" alt=".NET 10"></a>
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/Model_Context_Protocol-stdio_%2B_HTTP-000000" alt="Model Context Protocol: stdio and Streamable HTTP"></a>
+</p>
 
----
+Mod MCP lets an AI assistant, or a script in CI, do the routine work of running a mod page: upload a new build, add changelog entries, keep the page description in a file under version control and publish it, and check what is live. It talks to each site through that site's official API where one exists. Where a site only allows an action on its website, it prepares a kit for that form instead: the BBCode, file hashes and field values to paste, and a link to the right page.
 
-## Architecture Highlights
+Every tool that changes something on a site runs as a dry run unless you pass `dry_run=false` (`--live` in the client CLI), so the first call shows what would happen and the second one does it.
 
-- **Unified Cross-Site Tools** (`list_sites`, `validate_auth`, `get_mod`, `list_mod_files`, `create_mod`, `publish_release`, `update_changelog`, `plan_sync`) operating on a single cross-platform `mod-manifest.json`.
-- **Per-Site Specific Actions** (`list_site_actions`, `run_site_action`) allowing each site adapter to expose platform-unique features without polluting the shared tool surface.
-- **Explicit Capability Matrix** — every adapter declares what it can execute via live API vs. deterministic **Release Staging Kits** (BBCode conversion, SHA-256 verification, form field payloads, and direct web submission links).
-- **Safe-by-Default Authoring** — all mutating tools default to `dry_run=true` unless explicitly overridden.
-- **Pluggable Adapter Registry (`IModSiteAdapter`)** — v1 ships with **Nexus Mods** (`nexusmods`) and **ModDB** (`moddb`); adding Modrinth, mod.io, CurseForge, Thunderstore, or GameBanana requires implementing a single `IModSiteAdapter` class.
+The repository has two programs: the MCP server (`src/ModMcp.Server`), which your AI client runs, and a client CLI (`src/ModMcp.Client`) for checking the setup and running tools from a terminal or a script.
 
----
+## Supported AI clients
 
-## Site Capabilities (v1)
+Mod MCP works with any client that speaks the Model Context Protocol over stdio or Streamable HTTP. The client CLI writes ready-to-paste config for these:
 
-| Site | Adapter ID | Read Mod & Files | Create Mod Page | Upload / Push Versions | Changelogs | Per-Site Actions |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Nexus Mods** | `nexusmods` | Official REST v1 + GraphQL v2 + REST v3 | Staged BBCode Kit (`/mods/add`) | **Official API v3** (`<= 100 MiB` single + `> 100 MiB` multipart S3/R2 presigned upload, `finalise`, polling, `POST /mod-files`, `POST /mod-files/{id}/versions`) | **Official API v3** (`POST /mods/{id}/changelogs`) | `upload_blob`, `create_mod_file`, `push_file_version`, `update_mod_file`, `add_changelog`, `list_game_dlcs`, `get_mod_graphql`, `prepare_mod_page_kit`, `get_mod_page`, `diff_mod_description`, `update_mod_description` |
-| **ModDB** | `moddb` | Public HTML + official RSS feeds (respects `robots.txt`; never bypasses CAPTCHA/anti-bot gates) | Staged BBCode Kit (`/mods/add`) | Staged Release Kit (`.modmcp/staging/moddb/{version}/` + `/addfile` deep link) | Staged BBCode News Kit (`/news/add`) | `parse_mod_page`, `list_rss_updates`, `prepare_release_kit`, `validate_archive` |
+* Claude Code
+* Claude Desktop
+* Cursor
+* Google Antigravity
 
----
+## Before you start
 
-### Nexus Mods page description
+### Prerequisites
 
-Three Nexus actions keep a mod page's description in a local BBCode file and publish it through `PATCH /v3/mods/{id}`:
+* The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+* For writing to Nexus Mods: a personal API key from [your Nexus Mods account](https://www.nexusmods.com/settings/api-keys), on an account that is on the mod's team. Reading a public mod page needs no key.
+* For ModDB: nothing. Reading uses public pages and RSS, and publishing goes through your own signed-in browser session.
 
-- `get_mod_page` reads the page: the description as editor BBCode, the summary, `live_sha256` (a fingerprint of both), and every gallery image with its title and URL. Public mods need no API key. Pass `output_path` to save the description to a file.
-- `diff_mod_description` compares a local BBCode file with the live description. Nexus stores descriptions with a `<br />` after each line break and drops some line breaks around block tags like `[list]` and `[center]`, so the comparison ignores those and reports only lines that render differently.
-- `update_mod_description` replaces the description, the summary (up to 350 characters) or both. A dry run returns the diff and `live_sha256`. A live run needs that value as `expected_live_sha256`. If the description or summary changed since the dry run, it stops without sending anything, so edits made on the website aren't overwritten unseen. The v3 API doesn't return the summary, so it's read through GraphQL v2. After the update it reads the page back and checks it matches the local file.
-
-`update_mod_description` also stops with an error if the description still has a `{{img:...}}` placeholder, so a source file can't go out by mistake. Gallery uploads aren't in the v3 API; upload images on the website, then use `get_mod_page` to collect their URLs.
+### Build and test
 
 ```bash
-# Save the live description and list gallery image URLs
+git clone https://github.com/msk-one/mod-mcps.git
+cd mod-mcps
+dotnet build ModMcp.slnx -c Release
+dotnet test ModMcp.slnx -c Release
+```
+
+## How to connect
+
+**Claude Code:** add the server with your API key passed through from the environment:
+
+```bash
+claude mcp add mod-mcp \
+  -e NEXUSMODS_API_KEY="$NEXUSMODS_API_KEY" \
+  -e MODMCP_DEFAULT_DRY_RUN="true" \
+  -- dotnet /path/to/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll --transport stdio
+```
+
+Or copy [`examples/claude-code.mcp.json`](examples/claude-code.mcp.json) to `.mcp.json` in your project and replace `/path/to/mod-mcps` with the folder you cloned into.
+
+**Claude Desktop, Cursor and Antigravity:** print the config for your client and paste it into its MCP settings:
+
+```bash
+dotnet run --project src/ModMcp.Client -c Release -- init-config --surface claude-desktop
+dotnet run --project src/ModMcp.Client -c Release -- init-config --surface cursor
+dotnet run --project src/ModMcp.Client -c Release -- init-config --surface antigravity
+```
+
+**Over HTTP:** run the server on a port and point a client at `/mcp`:
+
+```bash
+dotnet run --project src/ModMcp.Server -c Release -- --transport http --host 127.0.0.1 --port 8080
+dotnet run --project src/ModMcp.Client -c Release -- --url http://127.0.0.1:8080/mcp doctor
+```
+
+**Check the setup:** `doctor` connects, lists the tools, resources and prompts, and reports which sites have working credentials. `auth` shows the Nexus Mods account the key belongs to, with the key masked.
+
+```bash
+dotnet run --project src/ModMcp.Client -c Release -- doctor
+dotnet run --project src/ModMcp.Client -c Release -- auth
+```
+
+## Supported capabilities
+
+### Tools that work across sites
+
+| Tool | What it does |
+| --- | --- |
+| `list_sites` | Lists the site adapters and what each can do through its API |
+| `validate_auth` | Checks the credentials for each site |
+| `get_mod` | Reads a mod's name, version, author and stats |
+| `list_mod_files` | Lists a mod's files |
+| `create_mod` | Prepares a new mod page (web-only on both sites, so it builds the kit for the form) |
+| `publish_release` | Uploads a new version, or prepares the release kit where uploads are web-only |
+| `update_changelog` | Adds changelog entries for a version |
+| `plan_sync` | Checks a `mod-manifest.json` and its build files, optionally against the live versions, and plans what to publish where |
+| `list_site_actions` | Lists the actions one site adds on top of the shared tools |
+| `run_site_action` | Runs one of those actions |
+
+The shared tools read one `mod-manifest.json` that describes the mod and where it lives on each site. [`examples/mod-manifest.example.json`](examples/mod-manifest.example.json) shows the format, and `modmcp://manifest/template` serves a starting point.
+
+### What each site supports
+
+| | Nexus Mods (`nexusmods`) | ModDB (`moddb`) |
+| --- | --- | --- |
+| Read a mod and its files | API v1, GraphQL v2 and API v3 | Public pages and RSS feeds |
+| Create a mod page | Kit for the website form | Kit for the website form |
+| Upload files and versions | API v3: single-part up to 100 MiB, multipart above | Release kit and a link to the upload form |
+| Changelogs | API v3 | Kit for a news post |
+| Page description and summary | Read, diff and publish through API v3 | Not supported |
+| Gallery images | Read through API v3; uploads are web-only | Not supported |
+
+`list_site_actions` describes each site's actions and their parameters, and `run_site_action` runs one with its parameters as JSON.
+
+**Nexus Mods actions:** `upload_blob`, `create_mod_file`, `push_file_version`, `update_mod_file`, `add_changelog`, `list_game_dlcs`, `get_mod_graphql`, `prepare_mod_page_kit`, `get_mod_page`, `diff_mod_description`, `update_mod_description`.
+
+**ModDB actions:** `parse_mod_page`, `list_rss_updates`, `prepare_release_kit`, `validate_archive`.
+
+### Pushing a new file version to Nexus Mods
+
+`push_file_version` uploads an archive or installer and adds it as the newest version of an existing file. The file ID is in the `list_mod_files` output, and it identifies the mod as well, so no mod ID is needed. With `update_mod_version` on, the mod's version changes to match, and with `archive_existing_file` on, the version it replaces moves to the archive. The file's download settings (`primary_mod_manager_download`, `allow_mod_manager_download`) are sent only when you set them, so a file that is the page's default download stays that way.
+
+```bash
+dotnet run --project src/ModMcp.Client -c Release -- action nexusmods push_file_version --args '{"file_id":"<file id>","archive_path":"MyMod-1.3.0.zip","name":"My Mod","version":"1.3.0","update_mod_version":true,"archive_existing_file":true,"description":"Main file for 1.3.0."}'
+```
+
+Add `--live` before `--args` to upload for real.
+
+### Keeping a Nexus Mods description in a file
+
+Three actions keep a mod page's description in a local BBCode file and publish it through `PATCH /v3/mods/{id}`:
+
+* `get_mod_page` reads the page: the description as editor BBCode, the summary, `live_sha256` (a fingerprint of both), and every gallery image with its title and URL. Pass `output_path` to save the description to a file.
+* `diff_mod_description` compares a local BBCode file with the live description. Nexus stores descriptions with a `<br />` after each line break and drops some line breaks around block tags like `[list]` and `[center]`, so the comparison ignores those and reports only lines that render differently.
+* `update_mod_description` replaces the description, the summary (up to 350 characters) or both. A dry run returns the diff and `live_sha256`. A live run needs that value back as `expected_live_sha256`. If the description or summary changed since the dry run, it stops without sending anything, so edits made on the website are never overwritten unseen. Afterwards it reads the page back and checks it matches the local file.
+
+```bash
+# Save the live description; the output also lists the gallery image URLs
 dotnet run --project src/ModMcp.Client -c Release -- action nexusmods get_mod_page --args '{"game_domain":"oblivionremastered","mod_id":"5733","output_path":"live.bbcode"}'
 
 # Dry run: review the diff and note live_sha256
 dotnet run --project src/ModMcp.Client -c Release -- action nexusmods update_mod_description --args '{"game_domain":"oblivionremastered","mod_id":"5733","local_path":"dist/description.bbcode"}'
 
-# Publish (needs NEXUSMODS_API_KEY and a seat on the mod's team)
+# Publish
 dotnet run --project src/ModMcp.Client -c Release -- action nexusmods update_mod_description --live --args '{"game_domain":"oblivionremastered","mod_id":"5733","local_path":"dist/description.bbcode","expected_live_sha256":"<live_sha256 from the dry run>"}'
 ```
 
-## Quick Start
+### Resources and prompts
 
-### 1. Build & Test
-```bash
-dotnet build ModMcp.slnx -c Release
-dotnet test ModMcp.slnx -c Release
-```
+| Resource | Contents |
+| --- | --- |
+| `modmcp://sites` | Every site adapter and its capabilities |
+| `modmcp://sites/{site}/capabilities` | One site's capabilities and actions |
+| `modmcp://manifest/template` | A starting `mod-manifest.json` |
 
-### 2. Run the MCP Client CLI (`stdio` mode — spawns server automatically)
-```bash
-# Protocol handshake, tool/resource/prompt check, sites & auth status
-dotnet run --project src/ModMcp.Client -c Release -- doctor
+The server also offers three prompts, which give the AI client a step-by-step plan:
 
-# Inspect capabilities and per-site actions
-dotnet run --project src/ModMcp.Client -c Release -- sites
-dotnet run --project src/ModMcp.Client -c Release -- actions nexusmods
-dotnet run --project src/ModMcp.Client -c Release -- actions moddb
+* `release_mod_wizard`: check, dry-run and publish a release on the sites you pick.
+* `cross_post_mod`: set up a new mod on Nexus Mods and ModDB from a local repository.
+* `audit_mod_pages`: compare the live pages with `mod-manifest.json` to find version drift.
 
-# Plan sync from a unified manifest
-dotnet run --project src/ModMcp.Client -c Release -- plan --manifest examples/mod-manifest.example.json
+## What it can't do
 
-# Dry-run multi-site publish (pass --live to execute live API upload / write staging kits)
-dotnet run --project src/ModMcp.Client -c Release -- publish --manifest examples/mod-manifest.example.json --sites nexusmods,moddb
-```
+* **Creating a mod page.** Neither site has an API for it, so `create_mod` builds the kit and you submit the form.
+* **Uploading gallery images to Nexus Mods.** The v3 API has no image upload. Upload them on the website, then `get_mod_page` returns their URLs by title.
+* **Deleting or archiving a whole file on Nexus Mods.** The v3 API can rename a file and archive the version a new upload replaces, but not remove a file.
+* **Uploading to ModDB.** ModDB has no upload API, so `prepare_release_kit` writes the files and fields for its form.
 
-### 3. Run the MCP Server over Streamable HTTP
-```bash
-dotnet run --project src/ModMcp.Server -c Release -- --transport http --host 127.0.0.1 --port 8080
+## Adding a site
 
-# Connect the MCP Client over Streamable HTTP:
-dotnet run --project src/ModMcp.Client -c Release -- --url http://127.0.0.1:8080/mcp doctor
-```
+Each site is one class that implements [`IModSiteAdapter`](src/ModMcp.Core/Adapters/IModSiteAdapter.cs). Register it in `RegisterCoreServices` in [`ServerBootstrap.cs`](src/ModMcp.Server/ServerBootstrap.cs), and its capabilities and actions show up in `list_sites` and `list_site_actions`.
 
----
+## Data and security
 
-## Connecting to AI Surfaces
+* **Credentials:** the Nexus Mods API key comes from the `NEXUSMODS_API_KEY` environment variable. Tools and `auth` show it only masked.
+* **Dry run by default:** every tool that changes something defaults to `dry_run=true`. Set `MODMCP_DEFAULT_DRY_RUN=false` only if you want writes to run live without `dry_run=false` on each call.
+* **No unseen overwrites:** a live description update needs the fingerprint from the dry run you reviewed, and stops if the page changed since.
+* **Your own permissions:** Mod MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
+* **ModDB:** reads respect `robots.txt` and never get around CAPTCHA or other bot checks.
 
-### Claude Code
-```bash
-claude mcp add mod-mcp \
-  -e NEXUSMODS_API_KEY="$NEXUSMODS_API_KEY" \
-  -e MODMCP_DEFAULT_DRY_RUN="true" \
-  -- dotnet /home/obmp/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll --transport stdio
-```
-Or copy [`examples/claude-code.mcp.json`](examples/claude-code.mcp.json) to `.mcp.json`.
+## Environment variables
 
-### Antigravity
-Merge [`examples/antigravity.mcp.json`](examples/antigravity.mcp.json) into `~/.gemini/antigravity/mcp_config.json`, or generate it via:
-```bash
-dotnet run --project src/ModMcp.Client -c Release -- init-config --surface antigravity
-```
+| Variable | What it does |
+| --- | --- |
+| `NEXUSMODS_API_KEY` | Personal API key from your Nexus Mods account settings, sent in the `apikey` header |
+| `MODMCP_DEFAULT_DRY_RUN` | `true` by default. `false` lets write tools run live without `dry_run=false` on each call |
+| `MODMCP_SITES` | Comma-separated list of the site adapters to enable, for example `nexusmods,moddb` |
+| `MODMCP_TRANSPORT` | `stdio` (default) or `http` |
+| `NEXUSMODS_API_BASE` | Override for the Nexus Mods v3 base URL (default `https://api.nexusmods.com/v3`) |
+| `MODDB_BASE_URL` | Override for the ModDB base URL (default `https://www.moddb.com`) |
 
-### Cursor / Claude Desktop
-Generate ready-to-paste JSON via:
-```bash
-dotnet run --project src/ModMcp.Client -c Release -- init-config --surface cursor
-dotnet run --project src/ModMcp.Client -c Release -- init-config --surface claude-desktop
-```
+## FAQ
 
----
+### Do I need an API key to read a mod?
 
-## Environment Variables
+It depends on the tool. On a public Nexus Mods page, `get_mod_page` and `diff_mod_description` work without a key. `get_mod` and `list_mod_files` call endpoints that need one, and so do uploads, changelogs and description updates, which also need the key's account to be on the mod's team. ModDB needs no key.
 
-| Variable | Description |
-| :--- | :--- |
-| `NEXUSMODS_API_KEY` | Personal API key from Nexus Mods account settings (`apikey` header). Never echoed in logs or tool outputs. |
-| `MODMCP_DEFAULT_DRY_RUN` | Defaults to `true`. Set to `false` only if you want write tools to execute live without passing `dry_run=false`. |
-| `MODMCP_SITES` | Optional comma-separated filter of enabled site adapters (e.g. `nexusmods,moddb`). |
-| `MODMCP_TRANSPORT` | `stdio` (default) or `http`. |
-| `NEXUSMODS_API_BASE` | Optional override for Nexus Mods v3 base URL (default `https://api.nexusmods.com/v3`). |
-| `MODDB_BASE_URL` | Optional override for ModDB base URL (default `https://www.moddb.com`). |
+### Can it delete my files or my mod?
+
+No. Nothing in Mod MCP deletes anything on either site. The closest it comes is archiving the version a new upload replaces, and only when you pass `archive_existing_file`.
+
+### A live update stopped and said the page changed. What now?
+
+Someone edited the page on the website after your dry run. Run `diff_mod_description` to see the change, merge it into your local file if you want to keep it, and run a new dry run.
+
+### Is this affiliated with Nexus Mods or ModDB?
+
+No. Mod MCP is an independent project that uses their public APIs and pages.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Copyright 2026 Msk.
