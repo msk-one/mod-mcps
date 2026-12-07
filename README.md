@@ -10,11 +10,28 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/Model_Context_Protocol-stdio_%2B_HTTP-000000" alt="Model Context Protocol: stdio and Streamable HTTP"></a>
 </p>
 
-Mod MCP lets an AI assistant, or a script in CI, do the routine work of running a mod page: upload a new build, add changelog entries, keep the page description in a file under version control and publish it, and check what is live. It talks to each site through that site's official API where one exists. Where a site only allows an action on its website, it prepares a kit for that form instead: the BBCode, file hashes and field values to paste, and a link to the right page.
+<p align="center">
+  <img src="docs/images/publish-description.svg" width="860" alt="Terminal: a dry run of update_mod_description lists the changed lines and a fingerprint, then the live run publishes the description and confirms the page matches the local file.">
+</p>
 
-Every tool that changes something on a site runs as a dry run unless you pass `dry_run=false` (`--live` in the client CLI), so the first call shows what would happen and the second one does it.
+## What you can ask
 
-The repository has two programs: the MCP server (`src/ModMcp.Server`), which your AI client runs, and a client CLI (`src/ModMcp.Client`) for checking the setup and running tools from a terminal or a script.
+| Ask your assistant | What runs |
+| --- | --- |
+| "Upload this build as 1.3.0 and keep it the main download" | `push_file_version`, dry run first |
+| "Publish dist/description.bbcode to our Nexus page" | `update_mod_description`, diff first |
+| "Did anyone edit the Nexus page since we last published?" | `diff_mod_description` |
+| "List the gallery images on the page with their URLs" | `get_mod_page` |
+| "Add the 1.3.0 changelog on Nexus Mods and ModDB" | `update_changelog` |
+| "Is the manifest's version live on every site?" | `plan_sync` |
+
+<p align="center">
+  <img src="docs/images/push-file-version.svg" width="860" alt="Terminal: a dry run of push_file_version validates the installer and lists the three API calls, then the live run uploads it as version 1.3.0.">
+</p>
+
+Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action, Mod MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page.
+
+`mod-mcp-client` in the examples is the client CLI in `src/ModMcp.Client`, run with `dotnet run --project src/ModMcp.Client --`. The MCP server your AI client runs is `src/ModMcp.Server`.
 
 ## Supported AI clients
 
