@@ -46,10 +46,11 @@ public sealed class NexusV3UploadClient
 
         if (!useMultipart)
         {
-            var created = await CreateSingleUploadAsync(fileInfo.Name, fileInfo.Length, apiKey, ct);
+            var md5 = await ComputeMd5Async(fullPath, ct);
+            var created = await CreateSingleUploadAsync(fileInfo.Name, fileInfo.Length, Convert.ToHexStringLower(md5), apiKey, ct);
             uploadId = created.Id;
             partCount = 1;
-            await PutSingleFileAsync(fullPath, created.PresignedUrl, ct);
+            await PutSingleFileAsync(fullPath, fileInfo.Name, md5, created.PresignedUrl, ct);
         }
         else
         {
@@ -152,13 +153,20 @@ public sealed class NexusV3UploadClient
         return await ReadJsonOrThrowAsync(response, $"get DLCs for game '{gameDomain}'", ct);
     }
 
-    private async Task<NexusCreateUploadSuccess> CreateSingleUploadAsync(string filename, long sizeBytes, string apiKey, CancellationToken ct)
+    private static async Task<byte[]> ComputeMd5Async(string filePath, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(filePath);
+        return await System.Security.Cryptography.MD5.HashDataAsync(stream, ct);
+    }
+
+    private async Task<NexusCreateUploadSuccess> CreateSingleUploadAsync(string filename, long sizeBytes, string md5Hex, string apiKey, CancellationToken ct)
     {
         using var message = CreateV3Request(HttpMethod.Post, "/uploads", apiKey);
         message.Content = JsonContent.Create(new NexusCreateUploadRequest
         {
             Filename = filename,
-            SizeBytes = sizeBytes
+            SizeBytes = sizeBytes,
+            Md5 = md5Hex
         });
 
         using var response = await _http.SendAsync(message, ct);
@@ -180,12 +188,16 @@ public sealed class NexusV3UploadClient
         return envelope.Data;
     }
 
-    private async Task PutSingleFileAsync(string filePath, string presignedUrl, CancellationToken ct)
+    // The presigned URL signs Content-Disposition, Content-MD5 and Content-Type, so all three must
+    // match what Nexus signed: the filename from the create request and the file's MD5.
+    private async Task PutSingleFileAsync(string filePath, string filename, byte[] md5, string presignedUrl, CancellationToken ct)
     {
         var bytes = await File.ReadAllBytesAsync(filePath, ct);
         using var request = new HttpRequestMessage(HttpMethod.Put, presignedUrl);
         request.Content = new ByteArrayContent(bytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        request.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = $"\"{filename}\"" };
+        request.Content.Headers.ContentMD5 = md5;
 
         using var response = await _http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)

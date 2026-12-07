@@ -40,8 +40,10 @@ public sealed record PublishReleaseRequest
     public string? DescriptionMarkdown { get; init; }
     public bool UpdateModVersion { get; init; } = true;
     public bool ArchiveExistingFile { get; init; } = true;
-    public bool PrimaryModManagerDownload { get; init; } = true;
-    public bool AllowModManagerDownload { get; init; } = true;
+    /// <summary>Null leaves it to the site: a new file defaults to true, and a new version keeps what the version it replaces had.</summary>
+    public bool? PrimaryModManagerDownload { get; init; }
+    /// <summary>Null leaves it to the site: a new file defaults to true, and a new version is not changed.</summary>
+    public bool? AllowModManagerDownload { get; init; }
     public string? StagingOutputDir { get; init; }
 }
 

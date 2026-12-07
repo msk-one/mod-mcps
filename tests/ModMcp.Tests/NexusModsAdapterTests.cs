@@ -91,15 +91,21 @@ public sealed class NexusModsAdapterTests
         var pollCount = 0;
         try
         {
-            var handler = new RecordingHttpHandler(req =>
+            var expectedMd5 = System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(archive));
+            var handler = new RecordingHttpHandler((req, body) =>
             {
                 var path = req.RequestUri!.ToString();
                 if (req.Method == HttpMethod.Post && path == "https://mock.nexusmods.test/v3/uploads")
                 {
+                    // Single-part uploads must send the hex MD5 since 2026-12-01.
+                    Assert.Contains($"\"md5\":\"{Convert.ToHexStringLower(expectedMd5)}\"", body);
                     return JsonResponse(HttpStatusCode.Created, """{"data":{"id":"up-single-1","state":"created","presigned_url":"https://storage.test/single-put"}}""");
                 }
                 if (req.Method == HttpMethod.Put && path == "https://storage.test/single-put")
                 {
+                    // The presigned URL signs these, so they must match the create request.
+                    Assert.Equal($"attachment; filename=\"{Path.GetFileName(archive)}\"", req.Content!.Headers.ContentDisposition!.ToString());
+                    Assert.Equal(expectedMd5, req.Content.Headers.ContentMD5);
                     return new HttpResponseMessage(HttpStatusCode.OK);
                 }
                 if (req.Method == HttpMethod.Post && path == "https://mock.nexusmods.test/v3/uploads/up-single-1/finalise")
