@@ -6,5 +6,9 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
+    <Authors>Msk</Authors>
+    <Copyright>Copyright 2026 Msk</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/msk-one/mod-mcps</RepositoryUrl>
   </PropertyGroup>
 </Project>
