@@ -115,7 +115,7 @@ The shared tools read one `mod-manifest.json` that describes the mod and where i
 
 ### Pushing a new file version to Nexus Mods
 
-`push_file_version` uploads an archive or installer and adds it as the newest version of an existing file. The file ID is in the `list_mod_files` output, and it identifies the mod as well, so no mod ID is needed. With `update_mod_version` on, the mod's version changes to match, and with `archive_existing_file` on, the version it replaces moves to the archive. The file's download settings (`primary_mod_manager_download`, `allow_mod_manager_download`) are sent only when you set them, so a file that is the page's default download stays that way.
+`push_file_version` uploads an archive or installer and adds it as the newest version of an existing file. The file ID is in the `list_mod_files` output, and it identifies the mod as well, so no mod ID is needed. By default the mod's version changes to match (`update_mod_version`) and the version it replaces moves to the archive (`archive_existing_file`). Set either to `false` to skip it, for example to keep the previous version in the file list. The file's download settings (`primary_mod_manager_download`, `allow_mod_manager_download`) are sent only when you set them, so a file that is the page's default download stays that way.
 
 ```bash
 dotnet run --project src/ModMcp.Client -c Release -- action nexusmods push_file_version --args '{"file_id":"<file id>","archive_path":"MyMod-1.3.0.zip","name":"My Mod","version":"1.3.0","update_mod_version":true,"archive_existing_file":true,"description":"Main file for 1.3.0."}'
@@ -194,7 +194,7 @@ It depends on the tool. On a public Nexus Mods page, `get_mod_page` and `diff_mo
 
 ### Can it delete my files or my mod?
 
-No. Nothing in Mod MCP deletes anything on either site. The closest it comes is archiving the version a new upload replaces, and only when you pass `archive_existing_file`.
+No. Nothing in Mod MCP deletes anything on either site. The closest it comes is archiving the version a new upload replaces, which `push_file_version` and `publish_release` do by default. Pass `archive_existing_file=false` to keep that version where it is.
 
 ### A live update stopped and said the page changed. What now?
 
