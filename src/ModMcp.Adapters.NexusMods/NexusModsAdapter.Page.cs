@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -19,7 +20,7 @@ public sealed partial class NexusModsAdapter
         new()
         {
             Name = "get_mod_page",
-            Description = "Read a mod page through GET /v3/games/{game_domain}/mods/{mod_id}: the description as editor BBCode, its SHA-256, and the gallery images with titles and URLs. Works without an API key for public mods.",
+            Description = "Read a mod page through GET /v3/games/{game_domain}/mods/{mod_id} and GraphQL v2: the description as editor BBCode, the summary, live_sha256 (a fingerprint of both), and the gallery images with titles and URLs. Works without an API key for public mods.",
             IsMutating = false,
             SupportsDryRun = false,
             Parameters =
@@ -45,7 +46,7 @@ public sealed partial class NexusModsAdapter
         new()
         {
             Name = "update_mod_description",
-            Description = "Replace the mod page description and/or summary via PATCH /v3/mods/{id}. A dry run reads the live page and returns the diff and live_sha256. A live run needs that live_sha256 as expected_live_sha256 and refuses if the page changed since, so edits made on the website are never overwritten unseen.",
+            Description = "Replace the mod page description and/or summary via PATCH /v3/mods/{id}. A dry run reads the live page and returns the diff and live_sha256, a fingerprint of the live description and summary. A live run needs that live_sha256 as expected_live_sha256 and stops if either field changed since, so edits made on the website are never overwritten unseen.",
             IsMutating = true,
             SupportsDryRun = true,
             Parameters =
@@ -65,6 +66,9 @@ public sealed partial class NexusModsAdapter
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Whitespace();
+
+    [GeneratedRegex(@"^[a-z0-9]+$")]
+    private static partial Regex GameDomainPattern();
 
     private async Task<SiteActionResult> GetModPageActionAsync(JsonElement parameters, CancellationToken ct)
     {
@@ -103,6 +107,7 @@ public sealed partial class NexusModsAdapter
                 mod_id = page.UniqueId,
                 game_scoped_id = modId,
                 name = page.Name,
+                summary = page.Summary,
                 version = GetString(page.Data, "version"),
                 status = GetString(page.Data, "status"),
                 web_url = $"https://www.nexusmods.com/{gameDomain}/mods/{modId}",
@@ -204,7 +209,7 @@ public sealed partial class NexusModsAdapter
                 Action = "update_mod_description",
                 Success = false,
                 DryRun = false,
-                Summary = $"Not updated: the live description changed since the dry run (expected {expectedSha}, found {page.Sha256}). Someone edited the page; run diff_mod_description or a new dry run and review before publishing.",
+                Summary = $"Not updated: the live description or summary changed since the dry run (expected {expectedSha}, found {page.Sha256}). Someone edited the page; run diff_mod_description or a new dry run and review before publishing.",
                 Data = JsonSerializer.SerializeToElement(new { mod_id = page.UniqueId, live_sha256 = page.Sha256, diff })
             };
         }
@@ -262,12 +267,54 @@ public sealed partial class NexusModsAdapter
         var uniqueId = GetString(data, "id")
             ?? throw new InvalidDataException($"Nexus Mods returned no mod id for '{gameDomain}/{modId}'.");
 
+        // v3 does not return the summary, so it comes from GraphQL v2. The fingerprint covers both
+        // fields, so an edit to either one on the website between a dry run and a live run is caught.
+        var summary = await FetchSummaryAsync(gameDomain, modId, ct);
+
         return new ModPage(
             data.Clone(),
             uniqueId,
             GetString(data, "name") ?? $"Mod {modId}",
             NexusBbCode.FromStored(raw),
-            NexusBbCode.Sha256Hex(raw));
+            summary,
+            NexusBbCode.Sha256Hex(raw + "\u0000" + summary));
+    }
+
+    private async Task<string> FetchSummaryAsync(string gameDomain, string modId, CancellationToken ct)
+    {
+        if (!GameDomainPattern().IsMatch(gameDomain) || !modId.All(char.IsAsciiDigit))
+        {
+            throw new ArgumentException($"Unexpected game_domain or mod_id: '{gameDomain}/{modId}'. Use the slug and number from the page URL.");
+        }
+
+        var query = $"query {{ legacyModsByDomain(ids: [{{gameDomain: \"{gameDomain}\", modId: {modId}}}]) {{ nodes {{ summary }} }} }}";
+        using var req = new HttpRequestMessage(HttpMethod.Post, _options.V2GraphQlUrl);
+        if (_credentials.GetSecret(NexusModsOptions.ApiKeyEnvVar) is { Length: > 0 } apiKey)
+        {
+            req.Headers.Add("apikey", apiKey);
+        }
+        req.Headers.Add("Accept", "application/json");
+        req.Headers.UserAgent.ParseAdd(_options.UserAgent);
+        req.Content = JsonContent.Create(new { query });
+
+        using var resp = await _http.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"Nexus GraphQL v2 summary lookup failed ({(int)resp.StatusCode}): {body}");
+        }
+
+        using var doc = JsonDocument.Parse(body);
+        if (doc.RootElement.TryGetProperty("data", out var gqlData)
+            && gqlData.TryGetProperty("legacyModsByDomain", out var mods)
+            && mods.TryGetProperty("nodes", out var nodes)
+            && nodes.ValueKind == JsonValueKind.Array
+            && nodes.GetArrayLength() > 0)
+        {
+            return GetString(nodes[0], "summary") ?? string.Empty;
+        }
+
+        throw new InvalidDataException($"Nexus GraphQL v2 returned no mod for '{gameDomain}/{modId}', so its summary could not be checked: {body}");
     }
 
     private static async Task<string> ReadLocalDescriptionAsync(JsonElement parameters, CancellationToken ct)
@@ -308,5 +355,5 @@ public sealed partial class NexusModsAdapter
         return text;
     }
 
-    private sealed record ModPage(JsonElement Data, string UniqueId, string Name, string Description, string Sha256);
+    private sealed record ModPage(JsonElement Data, string UniqueId, string Name, string Description, string Summary, string Sha256);
 }

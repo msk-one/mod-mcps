@@ -29,9 +29,9 @@ Designed for **Claude Code**, **Antigravity**, **Cursor**, **Claude Desktop**, a
 
 Three Nexus actions keep a mod page's description in a local BBCode file and publish it through `PATCH /v3/mods/{id}`:
 
-- `get_mod_page` reads the page: the description as editor BBCode, its `live_sha256`, and every gallery image with its title and URL. Public mods need no API key. Pass `output_path` to save the description to a file.
+- `get_mod_page` reads the page: the description as editor BBCode, the summary, `live_sha256` (a fingerprint of both), and every gallery image with its title and URL. Public mods need no API key. Pass `output_path` to save the description to a file.
 - `diff_mod_description` compares a local BBCode file with the live description. Nexus stores descriptions with a `<br />` after each line break and drops some line breaks around block tags like `[list]` and `[center]`, so the comparison ignores those and reports only lines that render differently.
-- `update_mod_description` replaces the description, the summary (up to 350 characters) or both. A dry run returns the diff and `live_sha256`. A live run needs that value as `expected_live_sha256`. If the page changed since the dry run, it stops without sending anything, so edits made on the website aren't overwritten unseen. After the update it reads the page back and checks it matches the local file.
+- `update_mod_description` replaces the description, the summary (up to 350 characters) or both. A dry run returns the diff and `live_sha256`. A live run needs that value as `expected_live_sha256`. If the description or summary changed since the dry run, it stops without sending anything, so edits made on the website aren't overwritten unseen. The v3 API doesn't return the summary, so it's read through GraphQL v2. After the update it reads the page back and checks it matches the local file.
 
 `update_mod_description` also stops with an error if the description still has a `{{img:...}}` placeholder, so a source file can't go out by mistake. Gallery uploads aren't in the v3 API; upload images on the website, then use `get_mod_page` to collect their URLs.
 

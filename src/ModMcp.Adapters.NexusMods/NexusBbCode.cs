@@ -17,16 +17,17 @@ namespace ModMcp.Adapters.NexusMods;
 public static partial class NexusBbCode
 {
     // Tags the page renders as blocks. The editor drops or adds line breaks around them,
-    // so a line break next to one of these makes no difference to the page.
+    // so a line break next to one of these makes no difference to the page. A tag name ends
+    // at "]", "=" or whitespace; \b would not work there, because "*]" has no word character.
     private const string BlockTags = "list|\\*|center|left|right|line|code|quote|spoiler";
 
     [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)]
     private static partial Regex BrTag();
 
-    [GeneratedRegex(@"[ \t]*\n\s*(?=\[/?(?:" + BlockTags + @")\b[^\]]*\])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"[ \t]*\n\s*(?=\[/?(?:" + BlockTags + @")(?=[\]=\s])[^\]]*\])", RegexOptions.IgnoreCase)]
     private static partial Regex BreakBeforeBlockTag();
 
-    [GeneratedRegex(@"(\[/?(?:" + BlockTags + @")\b[^\]]*\])[ \t]*\n\s*", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(\[/?(?:" + BlockTags + @")(?=[\]=\s])[^\]]*\])[ \t]*\n\s*", RegexOptions.IgnoreCase)]
     private static partial Regex BreakAfterBlockTag();
 
     [GeneratedRegex(@"[ \t]+\n")]
