@@ -9,6 +9,6 @@
     <Authors>Msk</Authors>
     <Copyright>Copyright 2026 Msk</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/msk-one/mod-mcps</RepositoryUrl>
+    <RepositoryUrl>https://github.com/msk-one/modhosting-mcp</RepositoryUrl>
   </PropertyGroup>
 </Project>

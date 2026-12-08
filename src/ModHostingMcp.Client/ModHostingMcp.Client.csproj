@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>ModHostingMcp.Client</RootNamespace>
+    <AssemblyName>modhosting-mcp-client</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <ProjectReference Include="../ModHostingMcp.Core/ModHostingMcp.Core.csproj" />
+  </ItemGroup>
+</Project>

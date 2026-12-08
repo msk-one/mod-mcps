@@ -1,13 +1,20 @@
-<h1 align="center">Mod MCP</h1>
+<h1 align="center">ModHosting MCP</h1>
 
 <p align="center">
   <b>An MCP server and command-line client for publishing and maintaining game mods on Nexus Mods and ModDB. Other mod sites can be added through one adapter interface.</b>
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/msk-one/mod-mcps?label=License&color=1558BC" alt="License: Apache 2.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/msk-one/modhosting-mcp?label=License&color=1558BC" alt="License: Apache 2.0"></a>
   <a href="https://dotnet.microsoft.com/download/dotnet/10.0"><img src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" alt=".NET 10"></a>
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/Model_Context_Protocol-stdio_%2B_HTTP-000000" alt="Model Context Protocol: stdio and Streamable HTTP"></a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes to Nexus Mods through the official API, or prepares a form kit that you submit to ModDB in your browser.">
+  </picture>
 </p>
 
 <p align="center">
@@ -29,13 +36,13 @@
   <img src="docs/images/push-file-version.svg" width="860" alt="Terminal: a dry run of push_file_version validates the archive and lists the three API calls it will make, then the live run uploads it as version 2.1.0. Sample values.">
 </p>
 
-Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action, Mod MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page. The kit goes to `.modmcp/staging/<site>/<version>/` as `release-kit.json`, `INSTRUCTIONS.md` and, when there is a description, `description.bbcode`.
+Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action, ModHosting MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page. The kit goes to `.modmcp/staging/<site>/<version>/` as `release-kit.json`, `INSTRUCTIONS.md` and, when there is a description, `description.bbcode`.
 
-`mod-mcp-client` in the images is the client CLI in `src/ModMcp.Client`. From a clone you run it with `dotnet run --project src/ModMcp.Client --`. The MCP server that your AI client starts is `src/ModMcp.Server`.
+`modhosting-mcp-client` in the images is the client CLI in `src/ModHostingMcp.Client`. From a clone you run it with `dotnet run --project src/ModHostingMcp.Client --`. The MCP server that your AI client starts is `src/ModHostingMcp.Server`.
 
 ## Supported AI clients
 
-Mod MCP works with any client that speaks the Model Context Protocol over stdio or Streamable HTTP. The client CLI writes ready-to-paste config for these:
+ModHosting MCP works with any client that speaks the Model Context Protocol over stdio or Streamable HTTP. The client CLI writes ready-to-paste config for these:
 
 * Claude Code
 * Claude Desktop
@@ -46,15 +53,15 @@ Mod MCP works with any client that speaks the Model Context Protocol over stdio 
 
 * The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 * For Nexus Mods: a personal API key from [your Nexus Mods account](https://www.nexusmods.com/settings/api-keys). Writes need the account to be on the mod's team, and `get_mod_page` reads a public page without a key.
-* For ModDB: nothing. Reading uses public pages and RSS, and publishing goes through your own signed-in browser session.
+* For ModDB: no key. Reading uses public pages and RSS, and publishing goes through your own signed-in browser session.
 
 ## Build and test
 
 ```bash
-git clone https://github.com/msk-one/mod-mcps.git
-cd mod-mcps
-dotnet build ModMcp.slnx -c Release
-dotnet test ModMcp.slnx -c Release
+git clone https://github.com/msk-one/modhosting-mcp.git
+cd modhosting-mcp
+dotnet build ModHostingMcp.slnx -c Release
+dotnet test ModHostingMcp.slnx -c Release
 ```
 
 ## How to connect
@@ -62,34 +69,34 @@ dotnet test ModMcp.slnx -c Release
 **Claude Code:** after building, add the server and pass your API key through from the environment:
 
 ```bash
-claude mcp add mod-mcp \
+claude mcp add modhosting-mcp \
   -e NEXUSMODS_API_KEY="$NEXUSMODS_API_KEY" \
   -e MODMCP_DEFAULT_DRY_RUN="true" \
-  -- dotnet /path/to/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll --transport stdio
+  -- dotnet /path/to/modhosting-mcp/src/ModHostingMcp.Server/bin/Release/net10.0/modhosting-mcp-server.dll --transport stdio
 ```
 
-Or copy [`examples/claude-code.mcp.json`](examples/claude-code.mcp.json) to `.mcp.json` in your project and replace `/path/to/mod-mcps` with the folder you cloned into.
+Or copy [`examples/claude-code.mcp.json`](examples/claude-code.mcp.json) to `.mcp.json` in your project and replace `/path/to/modhosting-mcp` with the folder you cloned into.
 
 **Claude Desktop, Cursor and Antigravity:** print the config for your client and paste it into its MCP settings:
 
 ```bash
-dotnet run --project src/ModMcp.Client -c Release -- init-config --surface claude-desktop
-dotnet run --project src/ModMcp.Client -c Release -- init-config --surface cursor
-dotnet run --project src/ModMcp.Client -c Release -- init-config --surface antigravity
+dotnet run --project src/ModHostingMcp.Client -c Release -- init-config --surface claude-desktop
+dotnet run --project src/ModHostingMcp.Client -c Release -- init-config --surface cursor
+dotnet run --project src/ModHostingMcp.Client -c Release -- init-config --surface antigravity
 ```
 
 **Over HTTP:** run the server on a port and point a client at `/mcp`:
 
 ```bash
-dotnet run --project src/ModMcp.Server -c Release -- --transport http --host 127.0.0.1 --port 8080
-dotnet run --project src/ModMcp.Client -c Release -- --url http://127.0.0.1:8080/mcp doctor
+dotnet run --project src/ModHostingMcp.Server -c Release -- --transport http --host 127.0.0.1 --port 8080
+dotnet run --project src/ModHostingMcp.Client -c Release -- --url http://127.0.0.1:8080/mcp doctor
 ```
 
 **Check the setup:** `doctor` connects, lists the tools, resources and prompts, and reports which sites have working credentials. `auth` shows the Nexus Mods account the key belongs to, with the key masked.
 
 ```bash
-dotnet run --project src/ModMcp.Client -c Release -- doctor
-dotnet run --project src/ModMcp.Client -c Release -- auth
+dotnet run --project src/ModHostingMcp.Client -c Release -- doctor
+dotnet run --project src/ModHostingMcp.Client -c Release -- auth
 ```
 
 ## Supported capabilities
@@ -151,10 +158,10 @@ An AI client calls these through `run_site_action`, with the site, the action an
 
 ### Pushing a new file version to Nexus Mods
 
-`push_file_version` uploads a local archive or installer (`archive_path`) as the newest version of an existing file. Take the file ID from `list_mod_files`; it identifies the mod too, so you don't pass a mod ID. By default the mod's version changes to match (`update_mod_version`), and the version it replaces moves to the archived files on the mod's Files tab (`archive_existing_file`). Set either to `false` to skip it. Mod MCP only sends `primary_mod_manager_download` and `allow_mod_manager_download` when you set them, so if the file is the mod's default download, the new version stays the default.
+`push_file_version` uploads a local archive or installer (`archive_path`) as the newest version of an existing file. Take the file ID from `list_mod_files`; it identifies the mod too, so you don't pass a mod ID. By default the mod's version changes to match (`update_mod_version`), and the version it replaces moves to the archived files on the mod's Files tab (`archive_existing_file`). Set either to `false` to skip it. ModHosting MCP only sends `primary_mod_manager_download` and `allow_mod_manager_download` when you set them, so if the file is the mod's default download, the new version stays the default.
 
 ```bash
-dotnet run --project src/ModMcp.Client -c Release -- action nexusmods push_file_version --args '{"file_id":"<file id>","archive_path":"RiverwoodMarketStalls-2.1.0.7z","name":"Riverwood Market Stalls","version":"2.1.0","update_mod_version":true,"archive_existing_file":true,"description":"Main file for 2.1.0."}'
+dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods push_file_version --args '{"file_id":"<file id>","archive_path":"RiverwoodMarketStalls-2.1.0.7z","name":"Riverwood Market Stalls","version":"2.1.0","update_mod_version":true,"archive_existing_file":true,"description":"Main file for 2.1.0."}'
 ```
 
 Add `--live` before `--args` to upload for real.
@@ -169,13 +176,13 @@ Three actions keep a mod page's description in a local BBCode file and publish i
 
 ```bash
 # Save the live description; the output also lists the gallery image URLs
-dotnet run --project src/ModMcp.Client -c Release -- action nexusmods get_mod_page --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","output_path":"live.bbcode"}'
+dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods get_mod_page --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","output_path":"live.bbcode"}'
 
 # Dry run: review the diff and note live_sha256
-dotnet run --project src/ModMcp.Client -c Release -- action nexusmods update_mod_description --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","local_path":"dist/description.bbcode"}'
+dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods update_mod_description --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","local_path":"dist/description.bbcode"}'
 
 # Publish
-dotnet run --project src/ModMcp.Client -c Release -- action nexusmods update_mod_description --live --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","local_path":"dist/description.bbcode","expected_live_sha256":"<live_sha256 from the dry run>"}'
+dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods update_mod_description --live --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","local_path":"dist/description.bbcode","expected_live_sha256":"<live_sha256 from the dry run>"}'
 ```
 
 ### Resources and prompts
@@ -201,13 +208,13 @@ The server also offers three prompts, which give the AI client a step-by-step pl
 
 ## Adding a site
 
-Each site is one class that implements [`IModSiteAdapter`](src/ModMcp.Core/Adapters/IModSiteAdapter.cs). Register it in `RegisterCoreServices` in [`ServerBootstrap.cs`](src/ModMcp.Server/ServerBootstrap.cs), and its capabilities and actions show up in `list_sites` and `list_site_actions`.
+Each site is one class that implements [`IModSiteAdapter`](src/ModHostingMcp.Core/Adapters/IModSiteAdapter.cs). Register it in `RegisterCoreServices` in [`ServerBootstrap.cs`](src/ModHostingMcp.Server/ServerBootstrap.cs), and its capabilities and actions show up in `list_sites` and `list_site_actions`.
 
 ## Data and security
 
 * **Credentials:** the Nexus Mods API key comes from the `NEXUSMODS_API_KEY` environment variable. Tools and `auth` show it only masked.
 * **Dry run by default:** every tool that changes something defaults to `dry_run=true`. Set `MODMCP_DEFAULT_DRY_RUN=false` only if you want writes to run live without `dry_run=false` on each call.
-* **Your own permissions:** Mod MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
+* **Your own permissions:** ModHosting MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
 * **ModDB:** reads follow `robots.txt` and stop at a CAPTCHA or other bot check instead of trying to get past it.
 
 ## Environment variables
@@ -229,7 +236,7 @@ On a public Nexus Mods page, `get_mod_page` and `diff_mod_description` work with
 
 ### Can it delete my files or my mod?
 
-No. Mod MCP makes no delete calls to either site. The closest it comes is archiving the version a new upload replaces, which `push_file_version` and `publish_release` do by default. Pass `archive_existing_file=false` to keep that version where it is.
+No. ModHosting MCP makes no delete calls to either site. The closest it comes is archiving the version a new upload replaces, which `push_file_version` and `publish_release` do by default. Pass `archive_existing_file=false` to keep that version where it is.
 
 ### What do I do when a live update stops because the page changed?
 
@@ -237,7 +244,7 @@ Someone edited the page on the website after your dry run. Run `diff_mod_descrip
 
 ### Is this affiliated with Nexus Mods or ModDB?
 
-No. Mod MCP is an independent project that uses their public APIs and pages.
+No. ModHosting MCP is an independent project that uses their public APIs and pages.
 
 ## License
 
