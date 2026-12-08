@@ -10,14 +10,12 @@
   <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/Model_Context_Protocol-stdio_%2B_HTTP-000000" alt="Model Context Protocol: stdio and Streamable HTTP"></a>
 </p>
 
-```mermaid
-flowchart LR
-  you["You or your AI assistant"] -- "1: ask" --> mcp["ModHosting MCP"]
-  mcp -- "2: dry run, what would change" --> you
-  you -- "3: OK" --> mcp
-  mcp -- "4: official API" --> nexus["Nexus Mods"]
-  mcp -- "4: form kit" --> moddb["ModDB"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes to Nexus Mods through the official API, or prepares a form kit that you submit to ModDB in your browser.">
+  </picture>
+</p>
 
 <p align="center">
   <img src="docs/images/publish-description.svg" width="860" alt="Terminal: a dry run of update_mod_description lists the changed lines and a fingerprint, then the live run publishes the description and confirms the page matches the local file. Sample values.">
