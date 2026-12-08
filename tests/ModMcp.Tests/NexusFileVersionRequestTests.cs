@@ -12,7 +12,7 @@ public sealed class NexusFileVersionRequestTests
         var json = JsonSerializer.Serialize(new NexusCreateModFileVersionRequest
         {
             UploadId = "up-1",
-            Name = "Launcher",
+            Name = "Main file",
             Version = "1.3.0",
             FileCategory = "main"
         });
@@ -30,7 +30,7 @@ public sealed class NexusFileVersionRequestTests
         var json = JsonSerializer.Serialize(new NexusCreateModFileVersionRequest
         {
             UploadId = "up-1",
-            Name = "Launcher",
+            Name = "Main file",
             Version = "1.3.0",
             FileCategory = "main",
             Description = "Installer",
