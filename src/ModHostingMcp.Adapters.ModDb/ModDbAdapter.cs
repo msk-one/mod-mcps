@@ -1,0 +1,509 @@
+using System.Text.Json;
+using ModHostingMcp.Core.Adapters;
+using ModHostingMcp.Core.Models;
+using ModHostingMcp.Core.Services;
+
+namespace ModHostingMcp.Adapters.ModDb;
+
+/// <summary>
+/// ModDB adapter providing public HTML/RSS read access and deterministic Release Staging Kits
+/// for creation/upload/news maintenance (since ModDB has no official public write API).
+/// Strictly respects robots.txt and never bypasses anti-bot or CAPTCHA challenges.
+/// </summary>
+public sealed class ModDbAdapter : IModSiteAdapter
+{
+    private readonly HttpClient _http;
+    private readonly ReleaseStager _stager;
+    private readonly ModDbOptions _options;
+
+    public ModDbAdapter(HttpClient http, ReleaseStager stager, ModDbOptions? options = null)
+    {
+        _http = http;
+        _stager = stager;
+        _options = options ?? new ModDbOptions();
+    }
+
+    public string SiteId => "moddb";
+    public string DisplayName => "ModDB";
+    public string HomepageUrl => "https://www.moddb.com";
+
+    public SiteCapabilities Capabilities { get; } = new()
+    {
+        CanReadMod = true,
+        CanListFiles = true,
+        CanCreateModPage = false,
+        CanEditModMetadata = false,
+        CanUploadNewFile = false,
+        CanPushFileVersion = false,
+        CanUpdateChangelog = false,
+        CanManageDependencies = false,
+        SupportsStagedReleaseKit = true,
+        AuthType = "None for public read; web browser session required for uploads/edits",
+        AuthEnvVar = "(none)",
+        MarkupFormat = "BBCode",
+        Notes = "ModDB has no official public write/upload REST API. This adapter parses public mod pages and official RSS feeds for read/sync operations, and generates validated BBCode Release Staging Kits with direct ModDB upload/edit URLs for authoring."
+    };
+
+    public IReadOnlyList<SiteActionDescriptor> SiteActions { get; } =
+    [
+        new()
+        {
+            Name = "parse_mod_page",
+            Description = "Fetch and parse public metadata from a ModDB mod page by slug or URL.",
+            IsMutating = false,
+            SupportsDryRun = false,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug (e.g. 'black-mesa') or full mod page URL." }
+            ]
+        },
+        new()
+        {
+            Name = "list_rss_updates",
+            Description = "Fetch and parse a ModDB mod's official RSS feed ('downloads' or 'news').",
+            IsMutating = false,
+            SupportsDryRun = false,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "feed_type", Type = "string", Required = false, DefaultValue = "downloads", Description = "One of: downloads, news." }
+            ]
+        },
+        new()
+        {
+            Name = "prepare_release_kit",
+            Description = "Validate a local mod archive and generate a complete ModDB Release Staging Kit (BBCode, SHA-256, form fields, and direct addfile URL).",
+            IsMutating = false,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "version", Type = "string", Required = true, Description = "Release version string." },
+                new() { Name = "archive_path", Type = "string", Required = true, Description = "Path to local mod archive." },
+                new() { Name = "title", Type = "string", Required = false, Description = "Display title for the file entry." },
+                new() { Name = "changelog_markdown", Type = "string", Required = false, Description = "Markdown changelog to convert to ModDB BBCode." },
+                new() { Name = "description_markdown", Type = "string", Required = false, Description = "Optional Markdown description to convert to ModDB BBCode." },
+                new() { Name = "output_dir", Type = "string", Required = false, Description = "Optional staging directory root." }
+            ]
+        },
+        new()
+        {
+            Name = "validate_archive",
+            Description = "Validate a local mod archive against ModDB format and size recommendations and compute SHA-256.",
+            IsMutating = false,
+            SupportsDryRun = false,
+            Parameters =
+            [
+                new() { Name = "archive_path", Type = "string", Required = true, Description = "Path to local mod archive." }
+            ]
+        }
+    ];
+
+    public Task<AuthStatusResult> ValidateAuthAsync(CancellationToken ct = default)
+    {
+        return Task.FromResult(new AuthStatusResult
+        {
+            Site = SiteId,
+            Configured = true,
+            Valid = true,
+            Identity = "public-read / staged-publish",
+            AuthType = Capabilities.AuthType,
+            MaskedCredential = "n/a",
+            Message = "ModDB public read (HTML/RSS) and local Release Staging Kits require no API key. Publishing staged kits uses your signed-in web browser session on moddb.com."
+        });
+    }
+
+    public async Task<ModSummary> GetModAsync(ModTarget target, CancellationToken ct = default)
+    {
+        var (slug, pageUrl) = ResolveModPageUrl(target);
+        EnsureRobotsAllowed(pageUrl);
+
+        var html = await FetchTextAsync(pageUrl, "text/html,application/xhtml+xml", ct);
+        return ModDbHtmlParser.ParseModPage(html, slug, pageUrl);
+    }
+
+    public async Task<IReadOnlyList<ModFileRecord>> ListFilesAsync(ModTarget target, CancellationToken ct = default)
+    {
+        var (slug, _) = ResolveModPageUrl(target);
+        var feedUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/downloads/feed/rss.xml";
+        EnsureRobotsAllowed(feedUrl);
+
+        var xml = await FetchTextAsync(feedUrl, "application/rss+xml,application/xml,text/xml", ct);
+        var items = ModDbHtmlParser.ParseRssFeed(xml);
+        return ModDbHtmlParser.RssItemsToFileRecords(items);
+    }
+
+    public async Task<ModMutationResult> CreateModAsync(CreateModRequest request, bool dryRun, CancellationToken ct = default)
+    {
+        var addUrl = $"{_options.BaseUrl}/mods/add";
+        var formFields = new Dictionary<string, string>
+        {
+            ["name"] = request.Name,
+            ["summary"] = request.Summary,
+            ["game"] = request.GameDomain ?? "(select game on ModDB)",
+            ["version"] = request.Version ?? "1.0.0",
+            ["license"] = request.License ?? "(select license)"
+        };
+
+        var steps = new List<string>
+        {
+            $"Open {addUrl} while signed in to ModDB.",
+            $"Enter mod name '{request.Name}', short summary, and target game '{request.GameDomain ?? "<game>"}'.",
+            "Paste the generated BBCode from description.bbcode into the ModDB profile description.",
+            "Upload your header/boxart image and submit for ModDB moderation approval.",
+            "Record the resulting slug into mod-manifest.json under targets.moddb.modSlug."
+        };
+
+        var kit = await _stager.StageAsync(
+            site: SiteId,
+            operationName: "create_mod_page",
+            version: request.Version ?? "1.0.0",
+            outputRoot: request.StagingOutputDir,
+            title: request.Name,
+            summary: request.Summary,
+            descriptionMarkdown: request.DescriptionMarkdown,
+            changelogMarkdown: null,
+            archive: null,
+            formFields: formFields,
+            deepLinks: [addUrl],
+            manualSteps: steps,
+            writeFiles: !dryRun,
+            ct: ct);
+
+        return new ModMutationResult
+        {
+            Site = SiteId,
+            Operation = "create_mod",
+            Success = true,
+            DryRun = dryRun,
+            Mode = dryRun ? "dry_run" : "staged_kit",
+            WebUrl = addUrl,
+            Summary = dryRun
+                ? $"[DRY RUN] ModDB has no public write API. Running with dry_run=false will stage a ModDB creation kit at '{kit.StagingDirectory}'."
+                : $"Staged ModDB mod creation kit at '{kit.StagingDirectory}'. Open {addUrl} to submit.",
+            PlannedSteps = steps,
+            Warnings = ["ModDB does not expose a public REST API for creating mod pages; generated a validated BBCode staging kit instead."],
+            StagedKit = kit
+        };
+    }
+
+    public async Task<PublishReleaseResult> PublishReleaseAsync(PublishReleaseRequest request, bool dryRun, CancellationToken ct = default)
+    {
+        var slug = ResolveSlug(request.Target);
+        var inspection = await _stager.InspectArchiveAsync(request.ArchivePath, ct);
+
+        var warnings = new List<string>
+        {
+            "ModDB has no official public upload REST API; generated a Release Staging Kit for browser submission."
+        };
+
+        if (!ReleaseStager.SupportedArchiveExtensions.Contains(inspection.Extension))
+        {
+            warnings.Add($"Uncommon archive extension '{inspection.Extension}'. ModDB recommends .zip, .7z, or .rar.");
+        }
+
+        if (inspection.SizeBytes > _options.MaxRecommendedArchiveBytes)
+        {
+            warnings.Add($"Archive size ({inspection.SizeBytes:N0} bytes) exceeds ModDB's 2 GiB standard web upload guidance.");
+        }
+
+        var addFileUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/addfile";
+        var editModUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/edit";
+        var title = string.IsNullOrWhiteSpace(request.FileDisplayName)
+            ? $"{slug} v{request.Version}"
+            : request.FileDisplayName;
+
+        var formFields = new Dictionary<string, string>
+        {
+            ["mod_slug"] = slug,
+            ["file_title"] = title,
+            ["version"] = request.Version,
+            ["category"] = request.Category,
+            ["archive_file"] = inspection.FullPath,
+            ["sha256"] = inspection.Sha256Hex
+        };
+
+        var steps = new List<string>
+        {
+            $"Open {addFileUrl} while signed in to your ModDB account.",
+            $"Select archive '{inspection.FullPath}' (SHA-256: {inspection.Sha256Hex}).",
+            $"Set file title to '{title}', version '{request.Version}', and category '{request.Category}'.",
+            "Paste changelog.bbcode (and description.bbcode if updating the main mod description) from the staging folder.",
+            "Submit the file and wait for ModDB mirror processing."
+        };
+
+        var kit = await _stager.StageAsync(
+            site: SiteId,
+            operationName: "publish_release",
+            version: request.Version,
+            outputRoot: request.StagingOutputDir,
+            title: title,
+            summary: request.FileDescription,
+            descriptionMarkdown: request.DescriptionMarkdown,
+            changelogMarkdown: request.ChangelogMarkdown,
+            archive: inspection,
+            formFields: formFields,
+            deepLinks: [addFileUrl, editModUrl],
+            manualSteps: steps,
+            writeFiles: !dryRun,
+            ct: ct);
+
+        return new PublishReleaseResult
+        {
+            Site = SiteId,
+            Success = true,
+            DryRun = dryRun,
+            Mode = dryRun ? "dry_run" : "staged_kit",
+            Version = request.Version,
+            ArchiveSha256 = inspection.Sha256Hex,
+            ArchiveSizeBytes = inspection.SizeBytes,
+            ChangelogUpdated = false,
+            WebUrl = addFileUrl,
+            Summary = dryRun
+                ? $"[DRY RUN] Validated '{inspection.FileName}' ({inspection.SizeBytes:N0} bytes, SHA-256 {inspection.Sha256Hex[..12]}...). Running with dry_run=false will write the ModDB Release Staging Kit to '{kit.StagingDirectory}'."
+                : $"Staged ModDB release kit for '{slug}' v{request.Version} at '{kit.StagingDirectory}'. Upload via {addFileUrl}.",
+            PlannedSteps = steps,
+            Warnings = warnings,
+            StagedKit = kit
+        };
+    }
+
+    public async Task<ModMutationResult> UpdateChangelogAsync(UpdateChangelogRequest request, bool dryRun, CancellationToken ct = default)
+    {
+        var slug = ResolveSlug(request.Target);
+        var newsAddUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/news/add";
+        var steps = new List<string>
+        {
+            $"Open {newsAddUrl} while signed in to ModDB.",
+            $"Create a release announcement titled 'Version {request.Version} Released'.",
+            "Paste the BBCode content from changelog.bbcode."
+        };
+
+        var kit = await _stager.StageAsync(
+            site: SiteId,
+            operationName: "update_changelog",
+            version: request.Version,
+            outputRoot: request.StagingOutputDir,
+            title: $"{slug} v{request.Version} Changelog",
+            summary: $"Release notes for v{request.Version}",
+            descriptionMarkdown: null,
+            changelogMarkdown: request.ChangelogMarkdown,
+            archive: null,
+            formFields: new Dictionary<string, string> { ["mod_slug"] = slug, ["version"] = request.Version },
+            deepLinks: [newsAddUrl],
+            manualSteps: steps,
+            writeFiles: !dryRun,
+            ct: ct);
+
+        return new ModMutationResult
+        {
+            Site = SiteId,
+            Operation = "update_changelog",
+            Success = true,
+            DryRun = dryRun,
+            Mode = dryRun ? "dry_run" : "staged_kit",
+            ResourceId = slug,
+            WebUrl = newsAddUrl,
+            Summary = dryRun
+                ? $"[DRY RUN] Would generate a ModDB BBCode changelog/news kit at '{kit.StagingDirectory}'."
+                : $"Generated ModDB BBCode changelog kit at '{kit.StagingDirectory}'. Post at {newsAddUrl}.",
+            PlannedSteps = steps,
+            Warnings = ["ModDB has no public API for posting changelogs or news; generated BBCode staging kit instead."],
+            StagedKit = kit
+        };
+    }
+
+    public async Task<SiteActionResult> ExecuteActionAsync(string actionName, JsonElement parameters, bool dryRun, CancellationToken ct = default)
+    {
+        switch (actionName.Trim().ToLowerInvariant())
+        {
+            case "parse_mod_page":
+            {
+                var slugOrUrl = RequireParam(parameters, "mod_slug");
+                var target = slugOrUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? new ModTarget { Site = SiteId, Url = slugOrUrl }
+                    : new ModTarget { Site = SiteId, ModSlug = slugOrUrl };
+
+                var summary = await GetModAsync(target, ct);
+                return new SiteActionResult
+                {
+                    Site = SiteId,
+                    Action = "parse_mod_page",
+                    Success = true,
+                    DryRun = false,
+                    Summary = $"Parsed public ModDB page for '{summary.Name}'.",
+                    Data = JsonSerializer.SerializeToElement(summary)
+                };
+            }
+
+            case "list_rss_updates":
+            {
+                var slug = RequireParam(parameters, "mod_slug");
+                var feedType = (GetOptionalParam(parameters, "feed_type") ?? "downloads").Trim().ToLowerInvariant();
+                if (feedType is not ("downloads" or "news"))
+                {
+                    throw new ArgumentException("ModDB feed_type must be 'downloads' or 'news'.");
+                }
+
+                var feedUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/{feedType}/feed/rss.xml";
+                EnsureRobotsAllowed(feedUrl);
+                var xml = await FetchTextAsync(feedUrl, "application/rss+xml,application/xml,text/xml", ct);
+                var items = ModDbHtmlParser.ParseRssFeed(xml);
+
+                return new SiteActionResult
+                {
+                    Site = SiteId,
+                    Action = "list_rss_updates",
+                    Success = true,
+                    DryRun = false,
+                    Summary = $"Parsed {items.Count} item(s) from ModDB {feedType} RSS feed for '{slug}'.",
+                    Data = JsonSerializer.SerializeToElement(items)
+                };
+            }
+
+            case "prepare_release_kit":
+            {
+                var slug = RequireParam(parameters, "mod_slug");
+                var version = RequireParam(parameters, "version");
+                var archivePath = RequireParam(parameters, "archive_path");
+                var title = GetOptionalParam(parameters, "title");
+                var changelog = GetOptionalParam(parameters, "changelog_markdown");
+                var desc = GetOptionalParam(parameters, "description_markdown");
+                var outDir = GetOptionalParam(parameters, "output_dir");
+
+                var res = await PublishReleaseAsync(new PublishReleaseRequest
+                {
+                    Site = SiteId,
+                    Target = new ModTarget { Site = SiteId, ModSlug = slug },
+                    Version = version,
+                    ArchivePath = archivePath,
+                    FileDisplayName = title,
+                    ChangelogMarkdown = changelog,
+                    DescriptionMarkdown = desc,
+                    StagingOutputDir = outDir
+                }, dryRun, ct);
+
+                return new SiteActionResult
+                {
+                    Site = SiteId,
+                    Action = "prepare_release_kit",
+                    Success = res.Success,
+                    DryRun = res.DryRun,
+                    Summary = res.Summary,
+                    Data = JsonSerializer.SerializeToElement(res),
+                    Warnings = res.Warnings
+                };
+            }
+
+            case "validate_archive":
+            {
+                var archivePath = RequireParam(parameters, "archive_path");
+                var inspection = await _stager.InspectArchiveAsync(archivePath, ct);
+                var warnings = new List<string>();
+                if (!ReleaseStager.SupportedArchiveExtensions.Contains(inspection.Extension))
+                {
+                    warnings.Add($"Extension '{inspection.Extension}' is uncommon for ModDB releases.");
+                }
+                if (inspection.SizeBytes > _options.MaxRecommendedArchiveBytes)
+                {
+                    warnings.Add("File exceeds 2 GiB standard web upload guidance.");
+                }
+
+                return new SiteActionResult
+                {
+                    Site = SiteId,
+                    Action = "validate_archive",
+                    Success = true,
+                    DryRun = false,
+                    Summary = $"Validated '{inspection.FileName}' ({inspection.SizeBytes:N0} bytes, SHA-256: {inspection.Sha256Hex}).",
+                    Data = JsonSerializer.SerializeToElement(inspection),
+                    Warnings = warnings
+                };
+            }
+
+            default:
+                throw new KeyNotFoundException($"Unknown ModDB site action '{actionName}'.");
+        }
+    }
+
+    private async Task<string> FetchTextAsync(string url, string acceptHeader, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Add("Accept", acceptHeader);
+        req.Headers.UserAgent.ParseAdd(_options.UserAgent);
+
+        using var resp = await _http.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+
+        if (ModDbHtmlParser.LooksLikeAntiBotChallenge(resp.StatusCode, body))
+        {
+            throw new InvalidOperationException(
+                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)resp.StatusCode}) for '{url}'. " +
+                "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
+        }
+
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"ModDB request to '{url}' failed with HTTP {(int)resp.StatusCode}.");
+        }
+
+        return body;
+    }
+
+    private (string Slug, string PageUrl) ResolveModPageUrl(ModTarget target)
+    {
+        if (!string.IsNullOrWhiteSpace(target.Url))
+        {
+            var uri = new Uri(target.Url);
+            var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var slug = segments.Length >= 2 && segments[0].Equals("mods", StringComparison.OrdinalIgnoreCase)
+                ? segments[1]
+                : (segments.LastOrDefault() ?? "unknown");
+            return (slug, target.Url);
+        }
+
+        var resolvedSlug = ResolveSlug(target);
+        return (resolvedSlug, $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(resolvedSlug)}");
+    }
+
+    private static string ResolveSlug(ModTarget target)
+    {
+        var slug = target.ModSlug ?? target.ModId;
+        if (string.IsNullOrWhiteSpace(slug))
+        {
+            throw new ArgumentException("ModDB operations require 'modSlug' (or 'modId' set to the ModDB slug).");
+        }
+        return slug.Trim().Trim('/');
+    }
+
+    public static void EnsureRobotsAllowed(string url)
+    {
+        if (url.Contains("/downloads/start/", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Blocked request to '/downloads/start/': restricted by ModDB robots.txt.");
+        }
+    }
+
+    private static string RequireParam(JsonElement parameters, string name)
+    {
+        var val = GetOptionalParam(parameters, name);
+        if (string.IsNullOrWhiteSpace(val))
+        {
+            throw new ArgumentException($"Missing required parameter '{name}'.");
+        }
+        return val;
+    }
+
+    private static string? GetOptionalParam(JsonElement parameters, string name)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+        if (parameters.TryGetProperty(name, out var prop))
+        {
+            return prop.ValueKind == JsonValueKind.String ? prop.GetString() : prop.ToString();
+        }
+        return null;
+    }
+}

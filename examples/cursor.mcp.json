@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "mod-mcp": {
+    "modhosting-mcp": {
       "command": "dotnet",
       "args": [
-        "/path/to/mod-mcps/src/ModMcp.Server/bin/Release/net10.0/mod-mcp-server.dll",
+        "/path/to/modhosting-mcp/src/ModHostingMcp.Server/bin/Release/net10.0/modhosting-mcp-server.dll",
         "--transport",
         "stdio"
       ],

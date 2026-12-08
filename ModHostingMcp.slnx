@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ModHostingMcp.Core/ModHostingMcp.Core.csproj" />
+    <Project Path="src/ModHostingMcp.Adapters.NexusMods/ModHostingMcp.Adapters.NexusMods.csproj" />
+    <Project Path="src/ModHostingMcp.Adapters.ModDb/ModHostingMcp.Adapters.ModDb.csproj" />
+    <Project Path="src/ModHostingMcp.Server/ModHostingMcp.Server.csproj" />
+    <Project Path="src/ModHostingMcp.Client/ModHostingMcp.Client.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ModHostingMcp.Tests/ModHostingMcp.Tests.csproj" />
+  </Folder>
+</Solution>

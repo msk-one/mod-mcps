@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>ModHostingMcp.Server</RootNamespace>
+    <AssemblyName>modhosting-mcp-server</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+    <ProjectReference Include="../ModHostingMcp.Core/ModHostingMcp.Core.csproj" />
+    <ProjectReference Include="../ModHostingMcp.Adapters.NexusMods/ModHostingMcp.Adapters.NexusMods.csproj" />
+    <ProjectReference Include="../ModHostingMcp.Adapters.ModDb/ModHostingMcp.Adapters.ModDb.csproj" />
+  </ItemGroup>
+</Project>

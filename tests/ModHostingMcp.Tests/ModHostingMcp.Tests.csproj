@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>ModHostingMcp.Tests</RootNamespace>
+    <AssemblyName>ModHostingMcp.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" />
+    <ProjectReference Include="../../src/ModHostingMcp.Core/ModHostingMcp.Core.csproj" />
+    <ProjectReference Include="../../src/ModHostingMcp.Adapters.NexusMods/ModHostingMcp.Adapters.NexusMods.csproj" />
+    <ProjectReference Include="../../src/ModHostingMcp.Adapters.ModDb/ModHostingMcp.Adapters.ModDb.csproj" />
+    <ProjectReference Include="../../src/ModHostingMcp.Server/ModHostingMcp.Server.csproj" />
+    <ProjectReference Include="../../src/ModHostingMcp.Client/ModHostingMcp.Client.csproj" />
+  </ItemGroup>
+</Project>

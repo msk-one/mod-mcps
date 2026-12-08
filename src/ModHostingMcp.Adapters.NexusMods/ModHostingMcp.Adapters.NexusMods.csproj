@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>ModHostingMcp.Adapters.NexusMods</RootNamespace>
+    <AssemblyName>ModHostingMcp.Adapters.NexusMods</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ModHostingMcp.Core/ModHostingMcp.Core.csproj" />
+  </ItemGroup>
+</Project>
