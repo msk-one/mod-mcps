@@ -9,8 +9,8 @@ namespace ModMcp.Tests;
 
 public sealed class NexusPageActionsTests
 {
-    private const string ModUrl = "https://mock.nexusmods.test/v3/games/oblivionremastered/mods/5733";
-    private const string PatchUrl = "https://mock.nexusmods.test/v3/mods/32585916880485";
+    private const string ModUrl = "https://mock.nexusmods.test/v3/games/skyrimspecialedition/mods/51234";
+    private const string PatchUrl = "https://mock.nexusmods.test/v3/mods/3258591600051234";
 
     private static NexusModsOptions Options() => new()
     {
@@ -27,14 +27,14 @@ public sealed class NexusPageActionsTests
     {
         data = new
         {
-            id = "32585916880485",
-            game_scoped_id = "5733",
-            name = "OBMP",
+            id = "3258591600051234",
+            game_scoped_id = "51234",
+            name = "Riverwood Market Stalls",
             version = "1.2.0",
             status = "published",
             description = storedDescription,
             primary_image = new { url = "https://img.test/primary.jpg" },
-            gallery_images = new[] { new { id = "44940", title = "Oblivion MMO server UI", url = "https://img.test/44940.png" } }
+            gallery_images = new[] { new { id = "44940", title = "Stalls in Riverwood", url = "https://img.test/44940.png" } }
         }
     });
 
@@ -108,12 +108,12 @@ public sealed class NexusPageActionsTests
         try
         {
             var res = await Adapter(handler, apiKey: null).ExecuteActionAsync("get_mod_page",
-                Params(new { game_domain = "oblivionremastered", mod_id = "5733", output_path = output }), dryRun: true);
+                Params(new { game_domain = "skyrimspecialedition", mod_id = "51234", output_path = output }), dryRun: true);
 
             Assert.True(res.Success);
             Assert.Equal("Hello &\nworld", await File.ReadAllTextAsync(output));
             var data = res.Data!.Value;
-            Assert.Equal("32585916880485", data.GetProperty("mod_id").GetString());
+            Assert.Equal("3258591600051234", data.GetProperty("mod_id").GetString());
             Assert.Equal("https://img.test/44940.png", data.GetProperty("gallery_images")[0].GetProperty("url").GetString());
             Assert.Equal("Short summary", data.GetProperty("summary").GetString());
             Assert.Equal(Fingerprint(ToStored("Hello &\nworld"), "Short summary"), data.GetProperty("live_sha256").GetString());
@@ -135,7 +135,7 @@ public sealed class NexusPageActionsTests
         });
 
         var res = await Adapter(handler).ExecuteActionAsync("update_mod_description",
-            Params(new { game_domain = "oblivionremastered", mod_id = "5733", description = "New text" }), dryRun: true);
+            Params(new { game_domain = "skyrimspecialedition", mod_id = "51234", description = "New text" }), dryRun: true);
 
         Assert.True(res.Success);
         Assert.True(res.DryRun);
@@ -149,7 +149,7 @@ public sealed class NexusPageActionsTests
     {
         var handler = new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP call expected."));
         await Assert.ThrowsAsync<ArgumentException>(() => Adapter(handler).ExecuteActionAsync("update_mod_description",
-            Params(new { game_domain = "oblivionremastered", mod_id = "5733", description = "New text" }), dryRun: false));
+            Params(new { game_domain = "skyrimspecialedition", mod_id = "51234", description = "New text" }), dryRun: false));
         Assert.Empty(handler.Calls);
     }
 
@@ -166,8 +166,8 @@ public sealed class NexusPageActionsTests
         var res = await Adapter(handler).ExecuteActionAsync("update_mod_description",
             Params(new
             {
-                game_domain = "oblivionremastered",
-                mod_id = "5733",
+                game_domain = "skyrimspecialedition",
+                mod_id = "51234",
                 description = "New text",
                 expected_live_sha256 = Fingerprint(ToStored("Old text"), "Old summary")
             }), dryRun: false);
@@ -189,8 +189,8 @@ public sealed class NexusPageActionsTests
         var res = await Adapter(handler).ExecuteActionAsync("update_mod_description",
             Params(new
             {
-                game_domain = "oblivionremastered",
-                mod_id = "5733",
+                game_domain = "skyrimspecialedition",
+                mod_id = "51234",
                 summary = "My new summary",
                 expected_live_sha256 = Fingerprint(ToStored("Old text"), "Old summary")
             }), dryRun: false);
@@ -222,7 +222,7 @@ public sealed class NexusPageActionsTests
         });
 
         var res = await Adapter(handler).ExecuteActionAsync("update_mod_description",
-            Params(new { game_domain = "oblivionremastered", mod_id = "5733", description = "[list]\n[*]New & better[/*]\n[/list]", expected_live_sha256 = expected }),
+            Params(new { game_domain = "skyrimspecialedition", mod_id = "51234", description = "[list]\n[*]New & better[/*]\n[/list]", expected_live_sha256 = expected }),
             dryRun: false);
 
         Assert.True(res.Success);
@@ -238,6 +238,6 @@ public sealed class NexusPageActionsTests
     {
         var handler = new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP call expected."));
         await Assert.ThrowsAsync<ArgumentException>(() => Adapter(handler).ExecuteActionAsync("update_mod_description",
-            Params(new { game_domain = "oblivionremastered", mod_id = "5733", description = "[img]{{img:hero.png}}[/img]" }), dryRun: true));
+            Params(new { game_domain = "skyrimspecialedition", mod_id = "51234", description = "[img]{{img:hero.png}}[/img]" }), dryRun: true));
     }
 }

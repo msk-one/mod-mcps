@@ -25,8 +25,8 @@ public sealed partial class NexusModsAdapter
             SupportsDryRun = false,
             Parameters =
             [
-                new() { Name = "game_domain", Type = "string", Required = true, Description = "Game domain slug from the page URL (e.g. oblivionremastered)." },
-                new() { Name = "mod_id", Type = "string", Required = true, Description = "The mod number from the page URL (game-scoped ID, e.g. 5733)." },
+                new() { Name = "game_domain", Type = "string", Required = true, Description = "Game domain slug from the page URL (e.g. skyrimspecialedition)." },
+                new() { Name = "mod_id", Type = "string", Required = true, Description = "The mod number from the page URL (game-scoped ID, e.g. 12604)." },
                 new() { Name = "output_path", Type = "string", Required = false, Description = "Write the description BBCode to this file instead of returning it inline." }
             ]
         },
