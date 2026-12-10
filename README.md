@@ -241,7 +241,7 @@ Each site is one class that implements [`IModSiteAdapter`](src/ModHostingMcp.Cor
 * **Credentials:** the Nexus Mods API key comes from the `NEXUSMODS_API_KEY` environment variable, and the ModDB session cookie from `MODDB_FREEMAN_COOKIE`. Tools and `auth` show them only masked.
 * **Dry run by default:** every tool that changes something defaults to `dry_run=true`. Set `MODMCP_DEFAULT_DRY_RUN=false` only if you want writes to run live without `dry_run=false` on each call.
 * **Your own permissions:** ModHosting MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
-* **ModDB:** when ModDB answers with a CAPTCHA or bot-check page, the request stops with an error instead of trying to get past it. Writes go through the same add and edit form pages you use on the website, signed in as the member whose cookie you set, so they can do only what that member can do.
+* **ModDB:** when ModDB answers 403, 429 or 503 with a CAPTCHA or Cloudflare challenge page, ModHosting MCP stops and does not retry or try to get past it. Writes go through the same add and edit form pages you use on the website, signed in as the member whose cookie you set, so they can do only what that member can do.
 
 ## Environment variables
 
