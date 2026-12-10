@@ -272,6 +272,54 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Null(res.StagedKit);
     }
 
+    private static string AllText(PublishReleaseResult res) =>
+        string.Join("\n", [res.Summary, res.WebUrl ?? "", .. res.PlannedSteps, .. res.Warnings]);
+
+    [Fact]
+    public async Task Publish_DryRun_ArchiveUrlWithToken_ShowsOnlySchemeHostAndFileName()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(
+            Request(b => b.ArchiveUrl = "https://cdn.example.test/private/builds/skyrim-overhaul-1.4.3.zip?X-Amz-Credential=AKIDEXAMPLE&X-Amz-Signature=SECRET123"),
+            dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var text = AllText(res);
+        Assert.DoesNotContain("SECRET123", text);
+        Assert.DoesNotContain("AKIDEXAMPLE", text);
+        Assert.DoesNotContain("/private/builds", text);
+        Assert.Contains(res.PlannedSteps, s => s.Contains("https://cdn.example.test/", StringComparison.Ordinal)
+                                              && s.Contains("skyrim-overhaul-1.4.3.zip", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("ftp://cdn.example.test/builds/skyrim-overhaul-1.4.3.zip?token=SECRET123")]
+    [InlineData("cdn.example.test/builds/skyrim-overhaul-1.4.3.zip?token=SECRET123")]
+    public async Task Publish_DryRun_BadArchiveUrl_DoesNotEchoTheUrl(string url)
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.ArchiveUrl = url), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("archive_url", res.Summary);
+        Assert.DoesNotContain("SECRET123", AllText(res));
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_PlannedStepsShowTheSummaryAndDescriptionText()
+    {
+        var longChangelog = Changelog + "\n" + string.Join("\n", Enumerable.Range(0, 60).Select(i => $"- Fixed weather problem number {i} on large cells"));
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.ChangelogMarkdown = longChangelog), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var summary = ModDbHtml.PlainText(longChangelog, 1000);
+        var description = ModDbHtml.FromMarkdown(longChangelog);
+        Assert.Contains(res.PlannedSteps, s => s.Contains(summary, StringComparison.Ordinal));
+        Assert.Contains(res.PlannedSteps, s => s.Contains(description[..300], StringComparison.Ordinal));
+        Assert.DoesNotContain(res.PlannedSteps, s => s.Contains(description, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Publish_DryRun_SummaryTooShort_Fails()
     {
@@ -833,6 +881,33 @@ public sealed class ModDbWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdatePage_DryRun_PreviewDoesNotSplitASurrogatePair()
+    {
+        // "<p>" plus 396 letters puts the emoji's two UTF-16 units at positions 399 and 400, across the 400 cut.
+        var markdown = new string('a', 396) + "\U0001F600 and more text after it.";
+        Assert.Equal(399, ModDbHtml.FromMarkdown(markdown).IndexOf('\uD83D'));
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, description_path = DescriptionFile(markdown) }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var after = res.Data!.Value.GetProperty("changes")[0].GetProperty("after").GetString()!;
+        // JSON turns a lone surrogate into U+FFFD, so look for that as well.
+        Assert.DoesNotContain('\uFFFD', after);
+        for (var i = 0; i < after.Length; i++)
+        {
+            if (char.IsHighSurrogate(after[i]))
+            {
+                Assert.True(i + 1 < after.Length && char.IsLowSurrogate(after[i + 1]), $"Lone high surrogate at {i}");
+            }
+            else if (char.IsLowSurrogate(after[i]))
+            {
+                Assert.True(i > 0 && char.IsHighSurrogate(after[i - 1]), $"Lone low surrogate at {i}");
+            }
+        }
+    }
+
+    [Fact]
     public async Task UpdatePage_DryRun_SummaryTooShort_FailsWithoutPost()
     {
         var fake = new FakeEdit();
@@ -1145,6 +1220,17 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Contains("Skyrim Overhaul 1.4.3", steps);
         Assert.Contains("News", steps);
         Assert.Null(res.StagedKit);
+    }
+
+    [Fact]
+    public async Task Changelog_DryRun_PlannedStepsShowTheSummaryAndDescriptionText()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains(res.PlannedSteps, s => s.Contains(ModDbHtml.PlainText(Changelog, 500), StringComparison.Ordinal));
+        Assert.Contains(res.PlannedSteps, s => s.Contains(ModDbHtml.FromMarkdown(Changelog), StringComparison.Ordinal));
     }
 
     [Fact]

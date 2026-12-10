@@ -127,7 +127,7 @@ public sealed partial class ModDbAdapter
             var categoryText = form.Fields.First(f => f.Name == "category").Options.First(o => o.Value == category).Text;
             var source = archiveUrl is null
                 ? $"Upload '{Path.GetFileName(request.ArchivePath)}' ({archive!.SizeBytes:N0} bytes) to {uploadUrl!.Host}."
-                : $"Ask {uploadUrl!.Host} to fetch {archiveUrl}, then wait until ModDB has the whole file.";
+                : $"Ask {uploadUrl!.Host} to fetch {DescribeArchiveUrl(archiveUrl)}, then wait until ModDB has the whole file.";
             var steps = new List<string>
             {
                 $"Signed in to ModDB as '{member}'; loaded the add-file form for '{slug}'.",
@@ -135,6 +135,8 @@ public sealed partial class ModDbAdapter
                 $"Post the add-file form to {form.Action} with name '{name}', category {category} ({categoryText}), " +
                 $"a {summary.Length}-character summary, a {description.Length}-character HTML description, " +
                 $"preview image '{Path.GetFileName(preview)}', release now, and the form's current tags and links.",
+                $"Summary as posted: {summary}",
+                $"Description as posted: {Preview(description)}",
                 "Read the result page and report the new file's address."
             };
 
@@ -269,6 +271,8 @@ public sealed partial class ModDbAdapter
                 $"Post the news form to {form.Action} with type News, title '{name}', a {summary.Length}-character summary, " +
                 $"a {description.Length}-character HTML description, preview image '{Path.GetFileName(preview)}', " +
                 "release everywhere, and the form's current tags and links.",
+                $"Summary as posted: {summary}",
+                $"Description as posted: {Preview(description)}",
                 "Read the result page and report the new article's address."
             };
 
@@ -551,9 +555,20 @@ public sealed partial class ModDbAdapter
         }, (text, details) => Failed(text, details));
     }
 
-    /// <summary>Shortens a value for the change list; the comparison itself always uses the full value.</summary>
-    private static string Preview(string value) =>
-        value.Length <= ChangePreviewLength ? value : value[..ChangePreviewLength] + $"... ({value.Length:N0} characters in all)";
+    /// <summary>
+    /// Shortens a value for the change list and the planned steps, without splitting a surrogate pair; the
+    /// comparison itself always uses the full value.
+    /// </summary>
+    private static string Preview(string value)
+    {
+        if (value.Length <= ChangePreviewLength)
+        {
+            return value;
+        }
+
+        var cut = char.IsHighSurrogate(value[ChangePreviewLength - 1]) ? ChangePreviewLength - 1 : ChangePreviewLength;
+        return value[..cut] + $"... ({value.Length:N0} characters in all)";
+    }
 
     // ---- Shared steps for the form-based writes ----
 
@@ -934,10 +949,31 @@ public sealed partial class ModDbAdapter
 
     private static void CheckArchiveUrl(string archiveUrl, List<string> problems)
     {
-        if (!Uri.TryCreate(archiveUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+        if (!Uri.TryCreate(archiveUrl, UriKind.Absolute, out var uri))
         {
-            problems.Add($"archive_url '{archiveUrl}' is not an http or https link. ModDB needs a direct download link.");
+            problems.Add("archive_url is not a full http or https link. ModDB needs a direct download link.");
         }
+        else if (uri.Scheme is not ("http" or "https"))
+        {
+            problems.Add($"archive_url ({DescribeArchiveUrl(archiveUrl)}) is not an http or https link. ModDB needs a direct download link.");
+        }
+    }
+
+    /// <summary>
+    /// The archive URL as results show it: scheme, host and file name only. A presigned link carries its token
+    /// in the query string, and the path can name private folders.
+    /// </summary>
+    private static string DescribeArchiveUrl(string archiveUrl)
+    {
+        // Cut the query and fragment off the text first: System.Uri keeps a '?' in the path for some schemes, such as ftp.
+        var withoutQuery = archiveUrl.Split('?', '#')[0];
+        if (!Uri.TryCreate(withoutQuery, UriKind.Absolute, out var uri))
+        {
+            return "the archive_url link";
+        }
+
+        var fileName = Uri.UnescapeDataString(uri.AbsolutePath.Split('/').LastOrDefault() ?? string.Empty);
+        return fileName.Length == 0 ? $"{uri.Scheme}://{uri.Host}/" : $"{uri.Scheme}://{uri.Host}/.../{fileName}";
     }
 
     private static (long MaxKb, IReadOnlyList<string> Extensions)? FileLimit(ModDbForm form, string field) =>
