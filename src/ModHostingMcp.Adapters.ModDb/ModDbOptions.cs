@@ -23,4 +23,10 @@ public sealed record ModDbOptions
     public int WindowRequestLimit { get; init; } = 40;
 
     public TimeSpan Window { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Gap between progress polls when ModDB fetches a file from a URL.</summary>
+    public TimeSpan UploadPollInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Longest a single upload (local or from a URL) may take.</summary>
+    public TimeSpan UploadTimeout { get; init; } = TimeSpan.FromMinutes(60);
 }
