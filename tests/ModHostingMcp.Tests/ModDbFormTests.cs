@@ -273,4 +273,19 @@ public sealed class ModDbFormTests
 
         Assert.Equal(["1"], values.Where(p => p.Key == "tbd").Select(p => p.Value).ToArray());
     }
+
+    [Theory]
+    [InlineData("downloadsform")]
+    [InlineData("articlesform")]
+    public void ParsePostResult_AwaitingNoticeInTheRedTooltip_IsSuccess(string formName)
+    {
+        var html = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ModDb", "post-file-awaiting.html"));
+        var outcome = ModDbForm.ParsePostResult(
+            new ModDbPage(new Uri("https://mock.moddb.test/mods/my-mod/downloads/my-mod-10"), System.Net.HttpStatusCode.OK, html), formName);
+
+        Assert.True(outcome.Success);
+        Assert.True(outcome.AwaitingAuthorisation);
+        Assert.False(outcome.Refused);
+        Assert.Empty(outcome.Errors);
+    }
 }
