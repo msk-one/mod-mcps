@@ -96,6 +96,7 @@ public sealed class PublishReleaseToolTests : IDisposable
         var summary = modDbResult.GetProperty("summary").GetString()!;
         Assert.Contains("Name or service not known", summary);
         Assert.Contains("sites=moddb", summary);
+        Assert.Contains("check the site before retrying", summary);
     }
 
     [Fact]

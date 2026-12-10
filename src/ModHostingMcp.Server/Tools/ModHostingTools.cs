@@ -230,8 +230,9 @@ public sealed class ModHostingTools
                         DryRun = effectiveDryRun,
                         Mode = effectiveDryRun ? "dry_run" : "error",
                         Version = effectiveVersion,
-                        Summary = $"{adapter.DisplayName} failed: {ex.Message} The other sites' results are kept. " +
-                                  $"To retry only this site, run again with sites={adapter.SiteId}."
+                        Summary = $"{adapter.DisplayName} failed: {ex.Message} The release may or may not have reached " +
+                                  $"{adapter.DisplayName}, so check the site before retrying. The other sites' results are kept; " +
+                                  $"to retry only this site, run again with sites={adapter.SiteId}."
                     });
                 }
             }
