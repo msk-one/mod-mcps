@@ -94,6 +94,12 @@ public sealed class ModDbUploadClient(HttpClient http, ModDbOptions options, Tim
         var json = TryParse(body) ?? throw new ModDbUploadException(
             $"ModDB's upload host returned something that is not JSON: {Truncate(body)}");
         var root = json;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new ModDbUploadException(
+                $"ModDB's upload host returned JSON that is not an object: {Truncate(body)}");
+        }
+
         ThrowIfError(root);
 
         root.TryGetProperty("wget", out var wget);
@@ -103,6 +109,12 @@ public sealed class ModDbUploadClient(HttpClient http, ModDbOptions options, Tim
             throw new ModDbUploadException(
                 $"ModDB could not fetch the file from the URL: {output ?? "no detail returned"}. " +
                 "Links to webpages or redirects will not work; use a direct download link.");
+        }
+
+        if (string.IsNullOrEmpty(Str(wget, "pid")) || string.IsNullOrEmpty(Str(wget, "hash")))
+        {
+            throw new ModDbUploadException(
+                $"ModDB's upload host answered without the pid or hash needed to track the URL upload: {Truncate(body)}");
         }
 
         var name = Str(wget, "name") ?? throw new ModDbUploadException("ModDB did not return a file name for the URL upload.");

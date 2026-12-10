@@ -120,6 +120,28 @@ public sealed class ModDbUploadClientTests
         Assert.Contains("Links to webpages or redirects will not work", ex.Message);
     }
 
+    [Theory]
+    [InlineData("""{"success":true,"wget":{"name":"a.zip","size_bytes":1,"hash":"h"}}""")]
+    [InlineData("""{"success":true,"wget":{"name":"a.zip","size_bytes":1,"pid":"1"}}""")]
+    public async Task Url_WgetMissingPidOrHash_Throws(string json)
+    {
+        var handler = new RecordingHttpHandler(_ => Json(json));
+        var ex = await Assert.ThrowsAsync<ModDbUploadException>(() =>
+            new ModDbUploadClient(new HttpClient(handler), Opts()).UploadFromUrlAsync(UploadUrl, "https://x/a.zip", default));
+        Assert.Contains("pid or hash", ex.Message);
+        Assert.Single(handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("[1,2]")]
+    [InlineData("null")]
+    public async Task Url_NonObjectJson_ThrowsUploadException(string json)
+    {
+        var handler = new RecordingHttpHandler(_ => Json(json));
+        await Assert.ThrowsAsync<ModDbUploadException>(() =>
+            new ModDbUploadClient(new HttpClient(handler), Opts()).UploadFromUrlAsync(UploadUrl, "https://x/a.zip", default));
+    }
+
     [Fact]
     public async Task Url_CancelUpload_OtherThan9_Throws()
     {
