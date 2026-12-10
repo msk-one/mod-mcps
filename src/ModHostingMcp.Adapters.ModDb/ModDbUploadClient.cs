@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ModHostingMcp.Adapters.ModDb;
 
@@ -90,6 +91,41 @@ public sealed class ModDbUploadClient(HttpClient http, ModDbOptions options, Tim
     }
 
     public async Task<string> UploadFromUrlAsync(Uri uploadUrl, string fileUrl, CancellationToken ct)
+    {
+        try
+        {
+            return await FetchFromUrlAsync(uploadUrl, fileUrl, ct);
+        }
+        catch (ModDbUploadException ex)
+        {
+            // ModDB's answers (wget's log, error text, error pages) can repeat the link, and a presigned link
+            // carries its token in the query string.
+            throw new ModDbUploadException(RedactLink(ex.Message, fileUrl));
+        }
+    }
+
+    /// <summary>Removes the query string of <paramref name="fileUrl"/>, in any common encoding, and of any other URL in the text.</summary>
+    internal static string RedactLink(string text, string fileUrl)
+    {
+        var cut = fileUrl.IndexOfAny(['?', '#']);
+        if (cut >= 0 && cut < fileUrl.Length - 1)
+        {
+            var secret = fileUrl[(cut + 1)..];
+            foreach (var form in new[] { secret, Uri.EscapeDataString(secret), JsEscape(secret), WebUtility.UrlDecode(secret) })
+            {
+                if (form.Length > 0)
+                {
+                    text = text.Replace(form, "[redacted]", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        }
+
+        return UrlQuery.Replace(text, "$1?[redacted]");
+    }
+
+    private static readonly Regex UrlQuery = new(@"(https?://[^\s""'<>?#]+)\?[^\s""'<>]*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private async Task<string> FetchFromUrlAsync(Uri uploadUrl, string fileUrl, CancellationToken ct)
     {
         var deadline = _time.GetUtcNow() + options.UploadTimeout;
         var payload = "wget=t&filedataWget=" + JsEscape(fileUrl).Replace("+", "PLUS", StringComparison.Ordinal);

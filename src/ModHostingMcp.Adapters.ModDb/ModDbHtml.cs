@@ -135,7 +135,7 @@ public static class ModDbHtml
             case HtmlNodeType.Element:
                 sb.Append('<').Append(node.Name);
                 foreach (var a in node.Attributes)
-                    sb.Append(' ').Append(a.Name).Append("=\"").Append(a.Value.Replace("\"", "&quot;")).Append('"');
+                    sb.Append(' ').Append(a.Name).Append("=\"").Append((a.Value ?? string.Empty).Replace("\"", "&quot;")).Append('"');
                 if (node.Name is "br" or "hr" or "img")
                 {
                     sb.Append(" />");

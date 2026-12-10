@@ -145,6 +145,24 @@ public sealed class ModDbUploadClientTests
     }
 
     [Theory]
+    [InlineData("""{"success": false, "wget": {"output": "--2026-12-10-- https://acct.blob.core.windows.net/builds/a.zip?sv=2024&sig=SECRETSIG\nHTTP request sent, awaiting response... 403 Forbidden"}}""")]
+    [InlineData("""{"success": false, "wget": {"output": "Resolving https%3A%2F%2Facct.blob.core.windows.net%2Fbuilds%2Fa.zip%3Fsv%3D2024%26sig%3DSECRETSIG failed"}}""")]
+    [InlineData("""{"error": true, "text": "Bad link sv=2024&sig=SECRETSIG"}""")]
+    [InlineData("""<html>error for https://acct.blob.core.windows.net/builds/a.zip?sv=2024&sig=SECRETSIG</html>""")]
+    public async Task Url_FailureText_NeverEchoesTheLinkToken(string body)
+    {
+        var handler = new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json")
+        });
+        var ex = await Assert.ThrowsAsync<ModDbUploadException>(() =>
+            new ModDbUploadClient(new HttpClient(handler), Opts()).UploadFromUrlAsync(
+                UploadUrl, "https://acct.blob.core.windows.net/builds/a.zip?sv=2024&sig=SECRETSIG", default));
+        Assert.DoesNotContain("SECRETSIG", ex.Message);
+        Assert.DoesNotContain("sv=2024", ex.Message);
+    }
+
+    [Theory]
     [InlineData("""{"success":true,"wget":{"name":"a.zip","size_bytes":1,"hash":"h"}}""")]
     [InlineData("""{"success":true,"wget":{"name":"a.zip","size_bytes":1,"pid":"1"}}""")]
     public async Task Url_WgetMissingPidOrHash_Throws(string json)
