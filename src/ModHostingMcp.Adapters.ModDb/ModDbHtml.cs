@@ -82,8 +82,15 @@ public static class ModDbHtml
                 // The heading was a block; keep a line break so the next block does not run on.
                 parent.InsertAfter(HtmlNode.CreateNode("<br>"), strong);
             }
-            else if (!AllowedTags.Contains(child.Name))
+            else if (!AllowedTags.Contains(child.Name)
+                || (child.Name.Equals("a", StringComparison.OrdinalIgnoreCase) && !IsSafeUrl(child.GetAttributeValue("href", null), allowMailto: true) && child.Attributes.Contains("href"))
+                || (child.Name.Equals("img", StringComparison.OrdinalIgnoreCase) && !IsSafeUrl(child.GetAttributeValue("src", null), allowMailto: false)))
             {
+                if (child.Name.Equals("img", StringComparison.OrdinalIgnoreCase))
+                {
+                    parent.RemoveChild(child);
+                    continue;
+                }
                 // Drop the element, keep its content.
                 foreach (var c in child.ChildNodes.ToList()) parent.InsertBefore(c, child);
                 parent.RemoveChild(child);
@@ -100,6 +107,22 @@ public static class ModDbHtml
                     if (!keep.Contains(attr.Name, StringComparer.OrdinalIgnoreCase)) attr.Remove();
             }
         }
+    }
+
+    // Entity-decode, trim and strip control characters (browsers ignore tabs and newlines inside a scheme),
+    // then allow only http, https, mailto (links), relative URLs and fragments.
+    private static bool IsSafeUrl(string? raw, bool allowMailto)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var url = new string(WebUtility.HtmlDecode(raw).Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (url.Length == 0) return false;
+        var colon = url.IndexOf(':');
+        if (colon < 0) return true;
+        var scheme = url[..colon];
+        if (!System.Text.RegularExpressions.Regex.IsMatch(scheme, "^[A-Za-z][A-Za-z0-9+.-]*$")) return true;
+        return scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
+            || scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+            || (allowMailto && scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase));
     }
 
     private static void Write(HtmlNode node, StringBuilder sb)

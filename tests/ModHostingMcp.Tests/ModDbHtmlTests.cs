@@ -93,4 +93,48 @@ public sealed class ModDbHtmlTests
         Assert.Equal("abcde", ModDbHtml.PlainText("abcdefghij klm", 5));
         Assert.Equal("", ModDbHtml.PlainText("", 10));
     }
+
+    [Theory]
+    [InlineData("[x](javascript:alert(1))")]
+    [InlineData("[x](JaVaScRiPt:alert(1))")]
+    [InlineData("[x](&#106;avascript:alert(1))")]
+    [InlineData("[x](data:text/html,hi)")]
+    [InlineData("<javascript:alert(1)>")]
+    [InlineData("[x](java\tscript:alert(1))")]
+    [InlineData("[x](vbscript:msgbox(1))")]
+    public void HostileLinks_AreUnwrapped(string md)
+    {
+        var html = ModDbHtml.FromMarkdown(md);
+        Assert.DoesNotContain("<a", html);
+        Assert.DoesNotContain("href", html);
+    }
+
+    [Theory]
+    [InlineData("![i](javascript:alert(1))")]
+    [InlineData("![i](data:image/svg+xml,x)")]
+    [InlineData("![i](&#106;avascript:alert(1))")]
+    [InlineData("![i](mailto:a@b.c)")]
+    public void HostileImages_AreDropped(string md)
+    {
+        var html = ModDbHtml.FromMarkdown(md);
+        Assert.DoesNotContain("<img", html);
+        Assert.DoesNotContain("src=", html);
+    }
+
+    [Fact]
+    public void HostileLink_KeepsItsText()
+    {
+        Assert.Contains("click", ModDbHtml.FromMarkdown("[click](javascript:alert(1))"));
+    }
+
+    [Fact]
+    public void SafeUrls_PassThrough()
+    {
+        Assert.Contains("href=\"https://example.com/a\"", ModDbHtml.FromMarkdown("[x](https://example.com/a)"));
+        Assert.Contains("href=\"http://example.com\"", ModDbHtml.FromMarkdown("[x](http://example.com)"));
+        Assert.Contains("href=\"mailto:a@b.c\"", ModDbHtml.FromMarkdown("[x](mailto:a@b.c)"));
+        Assert.Contains("href=\"/mods/x\"", ModDbHtml.FromMarkdown("[x](/mods/x)"));
+        Assert.Contains("href=\"#top\"", ModDbHtml.FromMarkdown("[x](#top)"));
+        Assert.Contains("src=\"https://e.com/i.png\"", ModDbHtml.FromMarkdown("![i](https://e.com/i.png)"));
+    }
 }
