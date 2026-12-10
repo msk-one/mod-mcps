@@ -350,6 +350,12 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
 
     public async Task<ModMutationResult> UpdateChangelogAsync(UpdateChangelogRequest request, bool dryRun, CancellationToken ct = default)
     {
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is not null)
+        {
+            return await PostChangelogLiveAsync(request, cookie, dryRun, ct);
+        }
+
         var slug = ResolveSlug(request.Target);
         var newsAddUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/news/add";
         var steps = new List<string>
@@ -388,7 +394,11 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
                 ? $"[DRY RUN] Would generate a ModDB BBCode changelog/news kit at '{kit.StagingDirectory}'."
                 : $"Generated ModDB BBCode changelog kit at '{kit.StagingDirectory}'. Post at {newsAddUrl}.",
             PlannedSteps = steps,
-            Warnings = ["ModDB has no public API for posting changelogs or news; generated BBCode staging kit instead."],
+            Warnings =
+            [
+                "ModDB has no public API for posting changelogs or news; generated BBCode staging kit instead.",
+                $"{ModDbOptions.SessionCookieEnvVar} is not set, so nothing was posted to ModDB. To post the news article directly, sign in at moddb.com, copy the value of the 'freeman' cookie and set it as {ModDbOptions.SessionCookieEnvVar}."
+            ],
             StagedKit = kit
         };
     }

@@ -33,7 +33,7 @@ public sealed class ModDbWriteTests : IDisposable
         """;
 
     private const string ModPage = """
-        <html><head><title>Skyrim Overhaul mod - ModDB</title><meta property="og:title" content="Skyrim Overhaul" /></head><body></body></html>
+        <html><head><title>Skyrim Overhaul mod - ModDB</title><meta property="og:title" content="Skyrim Overhaul" /></head><body><div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div></body></html>
         """;
 
     private readonly string _dir = Directory.CreateTempSubdirectory("modmcp-moddb-write-").FullName;
@@ -860,5 +860,248 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.True(action.SupportsDryRun);
         Assert.Contains(action.Parameters, p => p.Name == "mod_slug" && p.Required);
         Assert.Contains(action.Parameters, p => p.Name == "expected_form_sha256");
+    }
+
+    // ---- update_changelog as a news article ----
+
+    private const string NewsAddPath = "/mods/skyrim-overhaul/articles/add";
+    private const string NewsPath = "/mods/skyrim-overhaul/news/skyrim-overhaul-143-released";
+    private const string NewsDonePage = """
+        <html><body><div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+        <div class="content"><h2>Skyrim Overhaul 1.4.3</h2></div></body></html>
+        """;
+
+    private static string NewsForm(string hash) =>
+        Fixture("articles-add.html")
+            .Replace("test-mod", Slug, StringComparison.Ordinal)
+            .Replace("0123456789abcdef0123456789abcdef", hash, StringComparison.Ordinal);
+
+    private sealed class FakeNews
+    {
+        private readonly Queue<string> _hashes;
+        public string Home { get; set; } = HomeSignedIn;
+        public string? FormPage { get; set; }
+        public Func<HttpResponseMessage> PostResponse { get; set; } = () => Redirect(NewsPath);
+        public string DonePage { get; set; } = NewsDonePage;
+        public List<List<Part>> Posts { get; } = [];
+        public List<bool> PostHadCookie { get; } = [];
+        public RecordingHttpHandler Handler { get; }
+
+        public FakeNews(params string[] hashes)
+        {
+            _hashes = new Queue<string>(hashes.Length == 0 ? [HashA] : hashes);
+            Handler = new RecordingHttpHandler(req =>
+            {
+                Assert.Equal("mock.moddb.test", req.RequestUri!.Host);
+                switch (req.Method.Method, req.RequestUri.AbsolutePath)
+                {
+                    case ("GET", "/"):
+                        return Html(Home);
+                    case ("GET", "/mods/skyrim-overhaul"):
+                        return Html(ModPage);
+                    case ("GET", NewsAddPath):
+                        return Html(FormPage ?? NewsForm(_hashes.Count > 1 ? _hashes.Dequeue() : _hashes.Peek()));
+                    case ("POST", NewsAddPath):
+                        Posts.Add(Parts(req));
+                        PostHadCookie.Add(req.Headers.Contains("Cookie"));
+                        return PostResponse();
+                    case ("GET", NewsPath):
+                        return Html(DonePage);
+                    default:
+                        throw new InvalidOperationException($"Unexpected request {req.Method} {req.RequestUri}");
+                }
+            });
+        }
+    }
+
+    private UpdateChangelogRequest ChangelogRequest(string? changelog = Changelog, string? preview = "default", string version = "1.4.3") => new()
+    {
+        Site = "moddb",
+        Target = new ModTarget { Site = "moddb", ModSlug = Slug },
+        Version = version,
+        ChangelogMarkdown = changelog!,
+        PreviewImagePath = preview == "default" ? Preview() : preview,
+        StagingOutputDir = Path.Combine(_dir, "staging")
+    };
+
+    [Fact]
+    public async Task Changelog_DryRun_ReadsFormOnly_ReportsPlan()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Equal("dry_run", res.Mode);
+        Assert.Equal(
+            [("GET", $"{Base}/"), ("GET", $"{Base}/mods/skyrim-overhaul"), ("GET", $"{Base}{NewsAddPath}")],
+            fake.Handler.Calls.Select(c => (c.Method.Method, c.Url)).ToList());
+        var steps = string.Join("\n", res.PlannedSteps);
+        Assert.Contains("Skyrim Overhaul 1.4.3", steps);
+        Assert.Contains("News", steps);
+        Assert.Null(res.StagedKit);
+    }
+
+    [Fact]
+    public async Task Changelog_DryRun_ValidatesSummaryLength()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest("- Tiny fix"), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("50 to 500", res.Summary + string.Join(" ", res.Warnings));
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+
+        // A long changelog is cut to fit the summary instead of failing.
+        var long_ = string.Join("\n\n", Enumerable.Range(0, 80).Select(i => $"Fixed problem number {i} in the weather system."));
+        var ok = await Adapter(new FakeNews().Handler).UpdateChangelogAsync(ChangelogRequest(long_), dryRun: true);
+        Assert.True(ok.Success, ok.Summary);
+    }
+
+    [Fact]
+    public async Task Changelog_DryRun_MissingPreview_NamesTheParameterOnly()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(preview: "  "), dryRun: true);
+
+        Assert.False(res.Success);
+        var text = res.Summary + string.Join(" ", res.Warnings);
+        Assert.Contains("preview_image_path", text);
+        Assert.DoesNotContain("targets.moddb", text);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Changelog_Live_LongName_IsTruncatedAtAWordWithWarning()
+    {
+        var fake = new FakeNews();
+        var version = string.Join(" ", Enumerable.Repeat("release", 20));
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(version: version), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        var name = Value(Assert.Single(fake.Posts), "name");
+        Assert.True(name.Length <= 100);
+        Assert.StartsWith("Skyrim Overhaul release", name);
+        Assert.EndsWith("release", name);
+        Assert.Contains(res.Warnings, w => w.Contains("shortened", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Changelog_Live_PostsNewsArticle()
+    {
+        var fake = new FakeNews(HashA);
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Equal("live_web", res.Mode);
+        Assert.Equal("skyrim-overhaul-143-released", res.ResourceId);
+        Assert.Equal($"{Base}{NewsPath}", res.WebUrl);
+        Assert.Null(res.StagedKit);
+        Assert.True(Assert.Single(fake.PostHadCookie));
+
+        var post = Assert.Single(fake.Posts);
+        Assert.Equal(HashA, Value(post, "formhash"));
+        Assert.Equal("1", Value(post, "type"));
+        Assert.Equal("0", Value(post, "datechoose"));
+        Assert.Equal("Skyrim Overhaul 1.4.3", Value(post, "name"));
+        Assert.Equal(ModDbHtml.PlainText(Changelog, 500), Value(post, "summary"));
+        Assert.Equal(ModDbHtml.FromMarkdown(Changelog), Value(post, "description"));
+        Assert.Equal("Submit", Value(post, "articles"));
+        Assert.Equal("1", Value(post, "platformstemp"));
+        Assert.Equal("preview.png", Assert.Single(post, p => p.Name == "logo").FileName);
+        Assert.Equal(["Some Mod (Some Game)|mods100"], post.Where(p => p.Name == "links[]").Select(p => p.Value).Where(v => v!.Length > 0).ToList());
+    }
+
+    [Fact]
+    public async Task Changelog_Live_AwaitingAuthorisation_IsSuccessWithWarning()
+    {
+        var fake = new FakeNews { DonePage = NewsDonePage.Replace("</body>", "<p>This article is currently awaiting authorisation.</p></body>", StringComparison.Ordinal) };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains(res.Warnings, w => w.Contains("awaiting authorisation", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Changelog_UnsafeMarkdown_IsEscaped()
+    {
+        var fake = new FakeNews();
+        var md = "Fixed a crash on load <script>alert(1)</script> and a few other long-standing weather problems.\n\n<img src=x onerror=alert(2)>";
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(md), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        var description = Value(Assert.Single(fake.Posts), "description");
+        Assert.DoesNotContain("<script", description, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<img", description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("&lt;script&gt;", description);
+    }
+
+    [Fact]
+    public async Task Changelog_Live_FormErrors_SayNothingWasPosted()
+    {
+        var fake = new FakeNews { PostResponse = () => Html(Fixture("post-error.html")) };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("Nothing was posted", res.Summary);
+        Assert.Contains(res.Warnings, w => w.Contains("Name is required", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(500)]
+    public async Task Changelog_Live_UnrecognizedResultPage_AsksToCheckBeforeRetrying(int status)
+    {
+        var fake = new FakeNews { PostResponse = () => Html(NewsForm(HashB), (HttpStatusCode)status) };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.DoesNotContain("Nothing was posted", res.Summary);
+        Assert.Contains($"{Base}/mods/{Slug}/articles", res.Summary);
+        Assert.Contains("before running again", res.Summary);
+        Assert.Contains("may or may not", res.Summary);
+    }
+
+    [Fact]
+    public async Task Changelog_Live_PermissionNoticePage_IsNotSuccess()
+    {
+        var fake = new FakeNews { PostResponse = () => Html(Fixture("downloads-add-no-permission.html")) };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("may or may not", res.Summary);
+    }
+
+    [Fact]
+    public async Task Changelog_ExpiredCookie_StopsWithTheSessionMessage()
+    {
+        var fake = new FakeNews { Home = HomeSignedOut };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal(ExpiredMessage, res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Changelog_SignedInWithoutPermission_SaysSo()
+    {
+        var fake = new FakeNews { FormPage = Fixture("downloads-add-no-permission.html") };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal("Signed in to ModDB as testmember, but this account cannot post news on skyrim-overhaul.", res.Summary);
+    }
+
+    [Fact]
+    public async Task Changelog_NoCookie_KeepsStagedKitWithWarning()
+    {
+        var handler = new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP expected without a cookie"));
+        var res = await Adapter(handler, cookie: null).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.True(res.Success);
+        Assert.Equal("staged_kit", res.Mode);
+        Assert.NotNull(res.StagedKit);
+        Assert.Contains(res.Warnings, w => w.Contains("MODDB_FREEMAN_COOKIE", StringComparison.Ordinal));
+        Assert.Empty(handler.Calls);
     }
 }

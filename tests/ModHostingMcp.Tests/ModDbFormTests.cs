@@ -106,8 +106,27 @@ public sealed class ModDbFormTests
     [Fact]
     public void ParsePostResult_NonFileForm_SucceedsWhenFormIsGone()
     {
-        Assert.True(ModDbForm.ParsePostResult(Page("<html><body><h1>Mod</h1></body></html>"), "modsform").Success);
+        Assert.True(ModDbForm.ParsePostResult(Page("<html><body><div id=\"searchbox\"><span class=\"member\"><a href=\"/members/testmember\">T</a></span></div><h1>Mod</h1></body></html>"), "modsform").Success);
         Assert.False(ModDbForm.ParsePostResult(Page(Fixture("mods-edit.html")), "modsform").Success);
+    }
+
+    [Fact]
+    public void ParsePostResult_NonFileForm_PermissionNoticeIsNotSuccess()
+    {
+        var html = "<html><body><div id=\"searchbox\"><span class=\"member\"><a href=\"/members/testmember\">T</a></span></div>" +
+                   "<p>You do not have permission to add the requested articles content</p></body></html>";
+        var outcome = ModDbForm.ParsePostResult(Page(html), "articlesform");
+        Assert.False(outcome.Success);
+        Assert.False(outcome.Refused);
+    }
+
+    [Fact]
+    public void ParsePostResult_NonFileForm_WithoutMemberMarkupIsNotSuccess()
+    {
+        var outcome = ModDbForm.ParsePostResult(Page("<html><body><h1>Mod</h1></body></html>"), "articlesform");
+        Assert.False(outcome.Success);
+        Assert.False(outcome.Refused);
+        Assert.Single(outcome.Errors);
     }
 
     [Fact]

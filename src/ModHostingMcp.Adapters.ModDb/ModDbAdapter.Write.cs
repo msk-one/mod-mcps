@@ -211,6 +211,148 @@ public sealed partial class ModDbAdapter
         }, Failed);
     }
 
+    // ---- Post a changelog as a news article ----
+
+    private const string ArticleFormName = "articlesform";
+    private const int ArticleNameMaxLength = 100;
+    private const int ArticleSummaryMaxLength = 500;
+
+    private async Task<ModMutationResult> PostChangelogLiveAsync(
+        UpdateChangelogRequest request, string cookie, bool dryRun, CancellationToken ct)
+    {
+        var slug = ResolveSlug(request.Target);
+        var addUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/articles/add";
+        var mode = dryRun ? "dry_run" : "live_web";
+
+        ModMutationResult Failed(string summary, IReadOnlyList<string> warnings) => new()
+        {
+            Site = SiteId,
+            Operation = "update_changelog",
+            Success = false,
+            DryRun = dryRun,
+            Mode = mode,
+            WebUrl = addUrl,
+            Summary = summary,
+            Warnings = warnings
+        };
+
+        return await GuardWriteAsync(async () =>
+        {
+            var (session, member) = await OpenSessionAsync(cookie, ct);
+            var modName = await ReadModNameAsync(session, slug, ct);
+
+            // The form is loaded last so the post uses the newest hash.
+            var form = await LoadFormAsync(session, addUrl, ArticleFormName, $"post news on {slug}", ct);
+
+            var problems = new List<string>();
+            var notes = new List<string>();
+            var markdown = request.ChangelogMarkdown ?? string.Empty;
+
+            var (_, nameMax) = TextRange(form, "name", ArticleNameMaxLength);
+            var name = $"{modName} {request.Version}".Trim();
+            if (name.Length > nameMax)
+            {
+                var cut = name.LastIndexOf(' ', nameMax);
+                name = (cut > 0 ? name[..cut] : name[..nameMax]).TrimEnd();
+                notes.Add($"The article title was shortened to '{name}' to fit ModDB's {nameMax} character limit.");
+            }
+
+            var (_, summaryMax) = TextRange(form, "summary", ArticleSummaryMaxLength);
+            var summary = ModDbHtml.PlainText(markdown, summaryMax);
+            CheckText(form, "summary", summary, ArticleSummaryMaxLength, problems, "Write a longer changelog.");
+            var description = ModDbHtml.FromMarkdown(markdown);
+            if (description.Length == 0)
+            {
+                problems.Add("The changelog is empty; ModDB requires an article description.");
+            }
+
+            var preview = CheckPreviewImage(request.PreviewImagePath, form, problems, manifestApplies: false);
+            ThrowIfProblems(problems);
+
+            var steps = new List<string>
+            {
+                $"Signed in to ModDB as '{member}'; loaded the news form for '{slug}'.",
+                $"Post the news form to {form.Action} with type News, title '{name}', a {summary.Length}-character summary, " +
+                $"a {description.Length}-character HTML description, preview image '{Path.GetFileName(preview)}', " +
+                "release everywhere, and the form's current tags and links.",
+                "Read the result page and report the new article's address."
+            };
+
+            if (dryRun)
+            {
+                return new ModMutationResult
+                {
+                    Site = SiteId,
+                    Operation = "update_changelog",
+                    Success = true,
+                    DryRun = true,
+                    Mode = mode,
+                    ResourceId = slug,
+                    WebUrl = addUrl,
+                    Summary = $"[DRY RUN] Signed in to ModDB as '{member}'. Every value fits the news form for '{slug}'. " +
+                              "Running with dry_run=false loads a fresh form and posts the article.",
+                    PlannedSteps = steps,
+                    Warnings = notes
+                };
+            }
+
+            var overrides = new List<KeyValuePair<string, string>>
+            {
+                new("type", "1"),
+                new("name", name),
+                new("summary", summary),
+                new("description", description),
+                new("datechoose", "0")
+            };
+            var outcome = await PostFormAsync(
+                session, form, WithOverrides(form.RoundTripValues(), overrides), [new ModDbFilePart("logo", preview!)], ct);
+
+            if (!outcome.Success && outcome.Refused)
+            {
+                return Failed(
+                    $"ModDB did not accept the news form: {string.Join(" ", outcome.Errors)} " +
+                    "Nothing was posted. Run again to load a fresh form.",
+                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps };
+            }
+
+            if (!outcome.Success)
+            {
+                // A repeat could publish a second public news item, so the user checks first.
+                var articlesUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/articles";
+                return Failed(
+                    $"ModDB's answer to the news form was not recognized: {string.Join(" ", outcome.Errors)} The article may or may not exist. " +
+                    $"Check {articlesUrl} for '{name}' before running again.",
+                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps, WebUrl = articlesUrl };
+            }
+
+            var articleSlug = SlugAfter(outcome.FinalUrl, "news");
+            var warnings = new List<string>(notes);
+            if (outcome.AwaitingAuthorisation)
+            {
+                warnings.Add("ModDB shows the article as awaiting authorisation; it appears publicly once ModDB staff approve it.");
+            }
+
+            if (articleSlug is null)
+            {
+                warnings.Add($"ModDB accepted the form but the result page '{outcome.FinalUrl}' does not name the new article.");
+            }
+
+            return new ModMutationResult
+            {
+                Site = SiteId,
+                Operation = "update_changelog",
+                Success = true,
+                DryRun = false,
+                Mode = mode,
+                ResourceId = articleSlug,
+                WebUrl = outcome.FinalUrl.ToString(),
+                Summary = $"Posted '{name}' to ModDB news as '{member}': {outcome.FinalUrl}",
+                PlannedSteps = steps,
+                Warnings = warnings
+            };
+        }, Failed);
+    }
+
     // ---- Update the mod page ----
 
     private const string ModFormName = "modsform";
@@ -660,12 +802,14 @@ public sealed partial class ModDbAdapter
     }
 
     /// <summary>Checks the preview image for the form's "logo" field; returns its full path when it is usable.</summary>
-    private static string? CheckPreviewImage(string? path, ModDbForm form, List<string> problems)
+    private static string? CheckPreviewImage(string? path, ModDbForm form, List<string> problems, bool manifestApplies = true)
     {
         var given = Blank(path);
         if (given is null)
         {
-            problems.Add("ModDB needs a preview image here. Pass preview_image_path, or set previewImage under targets.moddb in the manifest.");
+            problems.Add(manifestApplies
+                ? "ModDB needs a preview image here. Pass preview_image_path, or set previewImage under targets.moddb in the manifest."
+                : "ModDB needs a preview image for a news article. Pass preview_image_path; this tool does not read the manifest.");
             return null;
         }
 

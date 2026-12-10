@@ -220,7 +220,12 @@ public sealed partial record ModDbForm(
         var isFileForm = formName == "downloadsform";
         var looksDone = isFileForm ? hasFileToggle : !formStillThere;
         // An error tooltip always means refused, even on a page that also mentions awaiting authorisation.
-        var success = statusOk && tooltip is null && (looksDone || awaiting);
+        // A non-file form also "disappears" on a guest or permission page, so those need the signed-in member
+        // markup and no permission notice before the missing form counts as done.
+        var signedInResult = isFileForm
+            || (ModDbSession.ParseSignedInMember(page.Html) is not null
+                && !page.Html.Contains("You do not have permission", StringComparison.OrdinalIgnoreCase));
+        var success = statusOk && tooltip is null && signedInResult && (looksDone || awaiting);
         if (!success && errors.Count == 0)
         {
             errors.Add(statusOk
