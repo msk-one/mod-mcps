@@ -157,6 +157,7 @@ public sealed class ModDbWriteTests : IDisposable
         private readonly Queue<string> _hashes;
         private readonly string _lastHash;
         public Func<HttpRequestMessage, HttpResponseMessage>? FormPost { get; set; }
+        public Func<HttpResponseMessage>? Upload { get; set; }
         public string AddPage { get; set; } = "";
         public string Home { get; set; } = HomeSignedIn;
         public List<List<Part>> FormPosts { get; } = [];
@@ -184,6 +185,11 @@ public sealed class ModDbWriteTests : IDisposable
                     UploadUrls.Add(url.ToString());
                     UploadBodies.Add(body);
                     UploadHadCookie.Add(req.Headers.Contains("Cookie"));
+                    if (Upload is not null)
+                    {
+                        return Upload();
+                    }
+
                     return body is not null && body.StartsWith("wget=t", StringComparison.Ordinal)
                         ? Json("""{"success":true,"wget":{"name":"skyrim-overhaul-1.4.3.zip","size_bytes":"18","pid":"77","date":"1765400000","hash":"ffee"}}""")
                         : Json("""{"success":true}""");
@@ -269,6 +275,55 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Contains("previewImage", res.Summary);
         Assert.Contains("targets.moddb", res.Summary);
         Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_PreviewImageNotOnDisk_Fails()
+    {
+        var fake = new FakeModDb();
+        var missing = Path.Combine(_dir, "missing.png");
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.PreviewImagePath = missing), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains(missing, res.Summary);
+        Assert.Contains("does not exist", res.Summary);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_PreviewImageWrongType_FailsListingAllowedTypes()
+    {
+        var fake = new FakeModDb();
+        var bmp = Path.Combine(_dir, "preview.bmp");
+        File.WriteAllBytes(bmp, [1, 2, 3]);
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.PreviewImagePath = bmp), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("preview.bmp", res.Summary);
+        Assert.Contains("gif, jpg, jpeg, png", res.Summary);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_BlankArchiveUrl_UsesLocalFile()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.ArchiveUrl = "  "), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains(res.PlannedSteps, s => s.StartsWith("Upload 'skyrim-overhaul-1.4.3.zip'", StringComparison.Ordinal));
+        Assert.NotNull(res.ArchiveSha256);
+    }
+
+    [Fact]
+    public async Task Publish_Live_UploadRejected_FailsWithoutPostingForm()
+    {
+        var fake = new FakeModDb(HashA) { Upload = () => Json("""{"error":true,"text":"File type not allowed"}""") };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal("live_web", res.Mode);
+        Assert.Contains("File type not allowed", res.Summary);
+        Assert.Single(fake.UploadUrls);
+        Assert.Empty(fake.FormPosts);
     }
 
     [Fact]

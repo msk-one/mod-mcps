@@ -68,7 +68,7 @@ public sealed partial class ModDbAdapter
             Warnings = warnings
         };
 
-        try
+        return await GuardWriteAsync(async () =>
         {
             // One session per run, so every request of the run shares the pacing.
             var (session, member) = await OpenSessionAsync(cookie, ct);
@@ -199,22 +199,35 @@ public sealed partial class ModDbAdapter
                 PlannedSteps = steps,
                 Warnings = warnings
             };
-        }
-        catch (ModDbWriteException ex)
-        {
-            return Failed(ex.Message, ex.Problems);
-        }
-        catch (ModDbChallengeException ex)
-        {
-            return Failed(ex.Message, []);
-        }
-        catch (ModDbUploadException ex)
-        {
-            return Failed($"{ex.Message} Nothing was published.", []);
-        }
+        }, Failed);
     }
 
     // ---- Shared steps for the form-based writes ----
+
+    /// <summary>
+    /// Runs a write and turns the expected stops (expired session, refused values, a challenge page, a failed
+    /// upload) into a failed result built by <paramref name="failed"/> from a summary and a list of details,
+    /// so a multi-site publish keeps the other sites' results. Network errors and cancellation still throw.
+    /// </summary>
+    private static async Task<T> GuardWriteAsync<T>(Func<Task<T>> run, Func<string, IReadOnlyList<string>, T> failed)
+    {
+        try
+        {
+            return await run();
+        }
+        catch (ModDbWriteException ex)
+        {
+            return failed(ex.Message, ex.Problems);
+        }
+        catch (ModDbChallengeException ex)
+        {
+            return failed(ex.Message, []);
+        }
+        catch (ModDbUploadException ex)
+        {
+            return failed($"{ex.Message} Nothing was published.", []);
+        }
+    }
 
     /// <summary>Opens the session for one operation and confirms a member is signed in.</summary>
     private async Task<(ModDbSession Session, string Member)> OpenSessionAsync(string cookie, CancellationToken ct)
