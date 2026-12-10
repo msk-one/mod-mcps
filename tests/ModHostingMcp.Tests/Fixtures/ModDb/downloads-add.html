@@ -5,10 +5,10 @@
 <input type="hidden" name="legacy" value="0">
 <input type="hidden" name="platformstemp" value="1">
 <input type="file" name="filedata" id="downloadsfiledata">
-<input type="file" name="logo" id="downloadslogo" required>
-<input type="radio" name="datechoose" value="0" checked> <input type="radio" name="datechoose" value="1">
+<input type="file" name="logo" id="downloadslogo">
+<select name="datechoose" id="downloadsdatechoose"><option value="0">Release file immediately</option><option value="1">Release when the date hits:</option></select>
 <input type="text" name="datebuild" id="downloadsdatebuild" maxlength="23" value="">
-<select name="category" id="downloadscategory" required>
+<select name="category" id="downloadscategory">
 <option value="">Select</option>
 <option value="2">Full Version</option>
 <option value="3">Demo</option>
@@ -21,11 +21,11 @@
 <textarea name="summary" id="downloadssummary" required></textarea>
 <textarea name="description" id="downloadsdescription"></textarea>
 <select name="links[]" id="downloadslinks" multiple>
-<option value="1">Windows</option>
-<option value="2">Linux</option>
+<option value="Windows|platforms1">Windows</option>
+<option value="Linux|platforms2">Linux</option>
 </select>
 <select name="links[]" id="downloadslinkedmod" multiple>
-<option value="100">Some Mod</option>
+<option value="Some Mod (Some Game)|mods100" selected>Some Mod (Some Game)</option>
 </select>
 <input type="submit" name="downloads" value="Submit">
 </form>

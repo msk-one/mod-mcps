@@ -29,7 +29,8 @@ public sealed class ModDbFormTests
         Assert.Equal(8192L, form.FileLimits["logo"].MaxKb);
         var category = form.Fields.Single(f => f.Name == "category");
         Assert.Equal("select", category.Kind);
-        Assert.True(category.Required);
+        Assert.False(category.Required);
+        Assert.True(form.Fields.Single(f => f.Name == "name").Required);
         Assert.Contains(("2", "Full Version"), category.Options);
         Assert.Equal(80, form.Fields.Single(f => f.Name == "name").MaxLength);
         Assert.Equal("file", form.Fields.Single(f => f.Name == "logo").Kind);
@@ -62,7 +63,7 @@ public sealed class ModDbFormTests
         Assert.Equal(["admin[articles]", "admin[downloads]"], values.Where(p => p.Key.StartsWith("admin[")).Select(p => p.Key).ToArray());
         Assert.DoesNotContain(values, p => p.Key is "icon" or "logo" or "header");
         Assert.Contains(new KeyValuePair<string, string>("formhash", Hash), values);
-        Assert.Contains(new KeyValuePair<string, string>("description", "<p>Hello & welcome</p>"), values);
+        Assert.Contains(new KeyValuePair<string, string>("description", "<p>Hello &amp; welcome</p>"), values);
         Assert.Contains(new KeyValuePair<string, string>("mods", "Submit"), values);
     }
 
@@ -107,5 +108,48 @@ public sealed class ModDbFormTests
     {
         Assert.True(ModDbForm.ParsePostResult(Page("<html><body><h1>Mod</h1></body></html>"), "modsform").Success);
         Assert.False(ModDbForm.ParsePostResult(Page(Fixture("mods-edit.html")), "modsform").Success);
+    }
+
+    [Fact]
+    public void RoundTrip_DateChooseSelectDefaultsToFirstOption()
+    {
+        var form = ModDbForm.Parse(Fixture("downloads-add.html"), PageUrl, "downloadsform")!;
+        Assert.Equal("0", Assert.Single(form.RoundTripValues(), p => p.Key == "datechoose").Value);
+        var article = ModDbForm.Parse(Fixture("articles-add.html"), PageUrl, "articlesform")!;
+        Assert.Equal("0", Assert.Single(article.RoundTripValues(), p => p.Key == "datechoose").Value);
+    }
+
+    [Fact]
+    public void RoundTrip_TwoLinksSelects_KeepOrderAndPreselectedMod()
+    {
+        var form = ModDbForm.Parse(Fixture("downloads-add.html"), PageUrl, "downloadsform")!;
+        Assert.Equal(["Some Mod (Some Game)|mods100"], form.RoundTripValues().Where(p => p.Key == "links[]").Select(p => p.Value).ToArray());
+
+        var html = Fixture("downloads-add.html").Replace("<option value=\"Windows|platforms1\">", "<option value=\"Windows|platforms1\" selected>");
+        var both = ModDbForm.Parse(html, PageUrl, "downloadsform")!;
+        Assert.Equal(["Windows|platforms1", "Some Mod (Some Game)|mods100"], both.RoundTripValues().Where(p => p.Key == "links[]").Select(p => p.Value).ToArray());
+    }
+
+    [Fact]
+    public void RoundTrip_EscapedTextareaDecodesToHtml()
+    {
+        var form = ModDbForm.Parse(Fixture("mods-edit.html"), PageUrl, "modsform")!;
+        Assert.Contains(new KeyValuePair<string, string>("description", "<p>Hello &amp; welcome</p>"), form.RoundTripValues());
+    }
+
+    [Fact]
+    public void ParsePostResult_FileForm_FailsWithFallbackErrorWhenNotAResult()
+    {
+        var guest = ModDbForm.ParsePostResult(Page(Fixture("downloads-add-guest.html")), "downloadsform");
+        Assert.False(guest.Success);
+        Assert.Single(guest.Errors);
+
+        var forbidden = ModDbForm.ParsePostResult(new ModDbPage(PageUrl, HttpStatusCode.Forbidden, "<html><body>Blocked</body></html>"), "downloadsform");
+        Assert.False(forbidden.Success);
+        Assert.Contains("403", Assert.Single(forbidden.Errors));
+
+        var bare = ModDbForm.ParsePostResult(Page("<html><body><h1>Hello</h1></body></html>"), "downloadsform");
+        Assert.False(bare.Success);
+        Assert.Single(bare.Errors);
     }
 }

@@ -61,7 +61,6 @@ public sealed partial record ModDbForm(
         }
 
         var fields = new List<ModDbFormField>();
-        var radios = new Dictionary<string, int>();
         foreach (var node in formNode.SelectNodes(".//input | .//select | .//textarea") ?? Enumerable.Empty<HtmlNode>())
         {
             var name = HtmlEntity.DeEntitize(node.GetAttributeValue("name", ""));
@@ -85,9 +84,6 @@ public sealed partial record ModDbForm(
                     var value = HtmlEntity.DeEntitize(node.GetAttributeValue("value", ""));
                     switch (type)
                     {
-                        case "radio":
-                            AddRadio(fields, radios, node, name, value, required);
-                            break;
                         case "checkbox":
                             var isChecked = node.Attributes.Contains("checked");
                             fields.Add(new ModDbFormField(name, "checkbox", isChecked ? [value] : [], [(value, value)], maxLength, required));
@@ -216,8 +212,18 @@ public sealed partial record ModDbForm(
         var awaiting = page.Html.Contains("is currently awaiting authorisation", StringComparison.OrdinalIgnoreCase);
         var hasFileToggle = doc.DocumentNode.SelectSingleNode("//a[@id='downloadmirrorstoggle']") is not null;
         var formStillThere = doc.DocumentNode.SelectSingleNode($"//form[@name='{formName}']") is not null;
-        var success = awaiting || (tooltip is null && (hasFileToggle || !formStillThere));
-        return new ModDbPostOutcome(success, awaiting, errors, page.FinalUrl);
+        var statusOk = (int)page.Status is >= 200 and < 300;
+        var isFileForm = formName == "downloadsform";
+        var looksDone = isFileForm ? hasFileToggle : !formStillThere;
+        var success = statusOk && (awaiting || (tooltip is null && looksDone));
+        if (!success && errors.Count == 0)
+        {
+            errors.Add(statusOk
+                ? "ModDB returned a page that is not a result for this form. The session may have lapsed or the post was not accepted."
+                : $"ModDB answered with HTTP {(int)page.Status}.");
+        }
+
+        return new ModDbPostOutcome(success, awaiting && success, errors, page.FinalUrl);
     }
 
     private static string Clean(HtmlNode node) =>
@@ -262,24 +268,5 @@ public sealed partial record ModDbForm(
         }
 
         return new ModDbFormField(name, multiple ? "multiselect" : "select", selected, options, null, required);
-    }
-
-    private static void AddRadio(List<ModDbFormField> fields, Dictionary<string, int> radios, HtmlNode node, string name, string value, bool required)
-    {
-        var isChecked = node.Attributes.Contains("checked");
-        if (!radios.TryGetValue(name, out var index))
-        {
-            radios[name] = fields.Count;
-            fields.Add(new ModDbFormField(name, "select", isChecked ? [value] : [], [(value, value)], null, required));
-            return;
-        }
-
-        var existing = fields[index];
-        fields[index] = existing with
-        {
-            Options = [.. existing.Options, (value, value)],
-            Values = isChecked ? [value] : existing.Values,
-            Required = existing.Required || required,
-        };
     }
 }
