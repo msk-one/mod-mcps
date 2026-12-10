@@ -43,20 +43,27 @@ public static class ServerBootstrap
         services.AddSingleton<IModSiteAdapter>(sp => new ModDbAdapter(
             httpHandler is not null
                 ? sp.GetRequiredService<HttpClient>()
-                : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) },
+                : new HttpClient(CreateModDbHandler()) { Timeout = TimeSpan.FromMinutes(10) },
             sp.GetRequiredService<ReleaseStager>(),
             modDbOptions,
             sp.GetRequiredService<ICredentialResolver>(),
-            // Uploads to ModDB's upload host can run for hours on multi-GB builds; ModDbOptions.UploadTimeout
-            // bounds them instead of the client. This client never carries the session cookie.
+            // Uploads of multi-GB builds outlast a normal request timeout, so ModDbOptions.UploadTimeout (60 minutes
+            // by default) bounds them instead of the client. This client never carries the session cookie.
             httpHandler is not null
                 ? new HttpClient(httpHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }
-                : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan }));
+                : new HttpClient(CreateModDbHandler()) { Timeout = Timeout.InfiniteTimeSpan }));
 
         services.AddSingleton(sp => new SiteAdapterRegistry(
             sp.GetServices<IModSiteAdapter>(),
             options.EnabledSites));
     }
+
+    /// <summary>
+    /// The handler under both ModDB clients. The adapter follows redirects itself, and the session adds the
+    /// freeman cookie only for the base host, so the handler keeps no cookie jar: a stored Set-Cookie would
+    /// otherwise go out on every later request, public reads included.
+    /// </summary>
+    public static SocketsHttpHandler CreateModDbHandler() => new() { AllowAutoRedirect = false, UseCookies = false };
 
     public static IMcpServerBuilder AddModHostingMcpPrimitives(this IMcpServerBuilder builder)
     {

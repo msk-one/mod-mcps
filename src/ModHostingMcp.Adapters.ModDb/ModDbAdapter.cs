@@ -8,7 +8,8 @@ namespace ModHostingMcp.Adapters.ModDb;
 /// <summary>
 /// ModDB adapter: public HTML/RSS reads, form-based writes through a signed-in web session
 /// (MODDB_FREEMAN_COOKIE), and Release Staging Kits when no session cookie is set.
-/// Strictly respects robots.txt and never bypasses anti-bot or CAPTCHA challenges.
+/// Refuses any URL containing /downloads/start/ (the download links) and never bypasses anti-bot or
+/// CAPTCHA challenges.
 /// </summary>
 public sealed partial class ModDbAdapter : IModSiteAdapter
 {
@@ -569,7 +570,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
     {
         if (url.Contains("/downloads/start/", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("Blocked request to '/downloads/start/': restricted by ModDB robots.txt.");
+            throw new InvalidOperationException("Blocked request to '/downloads/start/': ModHosting MCP does not fetch ModDB download links.");
         }
     }
 
