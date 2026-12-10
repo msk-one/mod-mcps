@@ -192,7 +192,8 @@ dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods upd
 ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release`, `update_changelog` and `update_mod_page` load ModDB's own web forms and post them as the signed-in member, at most one request a second. Every run checks the values against the form's limits first, and a dry run only reads the forms.
 
 * `publish_release` adds a new file entry with the version in its name. It uploads the build from `archive_path`, or asks ModDB to fetch `archive_url` (or the manifest's `artifact.url`), which files over 30 GB need. With `archive_url` set, no local file is needed, and a manifest can leave out `artifact.path` when all its targets fetch from a URL. A new file needs a preview image: `preview_image_path`, or `previewImage` under `targets.moddb` in the manifest.
-* `update_changelog` posts the changelog as a News article. It needs a preview image too, and takes it only from `preview_image_path`.
+* `update_changelog` posts the changelog as a News article.
+* `create_mod_page` (site action) registers a new mod page through ModDB's add-mod form: name, summary, game, genre, theme, players, release state, homepage, tags, description and images. It looks the game up with ModDB's own game search and refuses when you already have a mod with the same name. ModDB staff approve new mod pages before they appear publicly. It needs a preview image too, and takes it only from `preview_image_path`.
 * `update_mod_page` posts the mod's edit form back whole with only the description and summary changed. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. Images stay as they are.
 
 ModDB staff may review new files, articles and edits before they show publicly. The result then says it is awaiting authorisation.

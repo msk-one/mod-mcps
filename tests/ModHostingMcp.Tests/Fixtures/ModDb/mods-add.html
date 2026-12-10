@@ -1,0 +1,33 @@
+<html><body>
+<div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+<form name="modsform" method="post" action="https://mock.moddb.test/mods/add/#modsform" enctype="multipart/form-data">
+<input type="hidden" name="formhash" value="0123456789abcdef0123456789abcdef">
+<label for="modsicon">Icon</label><input type="file" name="icon" id="modsicon">
+<label for="modslogo">Logo<em>*</em></label><input type="file" name="logo" id="modslogo">
+<label for="modsheader">Header</label><input type="file" name="header" id="modsheader">
+<select name="tbd" id="modstbd"><option value="0" selected>Releasing:</option><option value="50">Early Access:</option><option value="99">TBD</option></select>
+<select name="year" id="modsyear"><option value="0" selected>Year</option><option value="2027">2027</option><option value="2026">2026</option><option value="2025">2025</option></select>
+<select name="month" id="modsmonth"><option value="0" selected>Month</option><option value="01">January</option><option value="10">October</option><option value="12">December</option></select>
+<select name="day" id="modsday"><option value="0" selected>Day</option><option value="1">1</option><option value="15">15</option></select>
+<select name="genre" id="modsgenre"><option value="" selected></option><option value="3">First Person Shooter</option><option value="11">Role Playing</option></select>
+<select name="theme" id="modstheme"><option value="" selected></option><option value="4">Fantasy</option><option value="16">Medieval</option></select>
+<select name="players" id="modsplayers"><option value="1" selected>Single Player</option><option value="2">Multiplayer</option><option value="6">Multiplayer &amp; Co-op</option></select>
+<select name="game" id="modsgame"><option value="1">Half-Life</option><option value="61">Half-Life 2</option><option value="0">Other:</option></select>
+<input type="text" name="gamenamer" id="modsgamenamer" maxlength="50" value="">
+<select name="developer" id="modsdeveloper"><option value="42659">ReadyCode</option><option value="0" selected>No development group</option><option value="">Other:</option></select>
+<input type="text" name="developernamer" id="modsdevelopernamer" maxlength="50" value="">
+<input type="url" name="homepage" id="modshomepage" maxlength="150" value="">
+<input type="text" name="tags" id="modstags" maxlength="400" value="">
+<input type="text" name="name" id="modsname" maxlength="80" required value="">
+<textarea name="summary" id="modssummary" required></textarea>
+<textarea name="description" id="modsdescription" class="mceEditor"></textarea>
+<input type="checkbox" name="rtx" value="1">
+<input type="submit" name="mods" value="Save mod">
+</form>
+<script>
+$("#modsicon").validateFile(1024, "gif|jpg|jpeg|png");
+$("#modslogo").validateFile(8192, "gif|jpg|jpeg|png");
+$("#modsheader").validateFile(1024, "gif|jpg|jpeg|png");
+$("#modssummary").formCounter(1000, 50, "");
+</script>
+</body></html>

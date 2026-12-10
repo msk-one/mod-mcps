@@ -803,26 +803,35 @@ public sealed partial class ModDbAdapter
         IEnumerable<KeyValuePair<string, string>> values, IEnumerable<ModDbFilePart> files)
     {
         var content = new MultipartFormDataContent();
-        foreach (var (name, value) in values)
+        try
         {
-            var part = new ByteArrayContent(Encoding.UTF8.GetBytes(value));
-            part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data") { Name = Quote(name) };
-            content.Add(part);
-        }
-
-        foreach (var file in files)
-        {
-            var part = new StreamContent(new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true));
-            part.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeFor(file.Path));
-            part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+            foreach (var (name, value) in values)
             {
-                Name = Quote(file.FieldName),
-                FileName = Quote(AsciiFileName(Path.GetFileName(file.Path)))
-            };
-            content.Add(part);
-        }
+                var part = new ByteArrayContent(Encoding.UTF8.GetBytes(value));
+                part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data") { Name = Quote(name) };
+                content.Add(part);
+            }
 
-        return content;
+            foreach (var file in files)
+            {
+                var part = new StreamContent(new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true));
+                part.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeFor(file.Path));
+                part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+                {
+                    Name = Quote(file.FieldName),
+                    FileName = Quote(AsciiFileName(Path.GetFileName(file.Path)))
+                };
+                content.Add(part);
+            }
+
+            return content;
+        }
+        catch
+        {
+            // Close the files opened so far when a later one cannot be opened.
+            content.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
