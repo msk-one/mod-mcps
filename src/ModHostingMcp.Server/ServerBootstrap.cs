@@ -43,7 +43,8 @@ public static class ServerBootstrap
         services.AddSingleton<IModSiteAdapter>(sp => new ModDbAdapter(
             sp.GetRequiredService<HttpClient>(),
             sp.GetRequiredService<ReleaseStager>(),
-            modDbOptions));
+            modDbOptions,
+            sp.GetRequiredService<ICredentialResolver>()));
 
         services.AddSingleton(sp => new SiteAdapterRegistry(
             sp.GetServices<IModSiteAdapter>(),

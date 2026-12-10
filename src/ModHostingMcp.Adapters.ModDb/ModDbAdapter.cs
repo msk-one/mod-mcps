@@ -15,12 +15,14 @@ public sealed class ModDbAdapter : IModSiteAdapter
     private readonly HttpClient _http;
     private readonly ReleaseStager _stager;
     private readonly ModDbOptions _options;
+    private readonly ICredentialResolver _credentials;
 
-    public ModDbAdapter(HttpClient http, ReleaseStager stager, ModDbOptions? options = null)
+    public ModDbAdapter(HttpClient http, ReleaseStager stager, ModDbOptions? options = null, ICredentialResolver? credentials = null)
     {
         _http = http;
         _stager = stager;
         _options = options ?? new ModDbOptions();
+        _credentials = credentials ?? new CredentialResolver();
     }
 
     public string SiteId => "moddb";
@@ -99,18 +101,54 @@ public sealed class ModDbAdapter : IModSiteAdapter
         }
     ];
 
-    public Task<AuthStatusResult> ValidateAuthAsync(CancellationToken ct = default)
+    public async Task<AuthStatusResult> ValidateAuthAsync(CancellationToken ct = default)
     {
-        return Task.FromResult(new AuthStatusResult
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is null)
         {
-            Site = SiteId,
-            Configured = true,
-            Valid = true,
-            Identity = "public-read / staged-publish",
-            AuthType = Capabilities.AuthType,
-            MaskedCredential = "n/a",
-            Message = "ModDB public read (HTML/RSS) and local Release Staging Kits require no API key. Publishing staged kits uses your signed-in web browser session on moddb.com."
-        });
+            return new AuthStatusResult
+            {
+                Site = SiteId,
+                Configured = true,
+                Valid = true,
+                Identity = "public-read / staged-publish",
+                AuthType = Capabilities.AuthType,
+                MaskedCredential = "n/a",
+                Message = "ModDB public read (HTML/RSS) and local Release Staging Kits require no API key. Publishing staged kits uses your signed-in web browser session on moddb.com. " +
+                          $"Set {ModDbOptions.SessionCookieEnvVar} to publish directly."
+            };
+        }
+
+        var masked = _credentials.Mask(cookie);
+        try
+        {
+            var session = new ModDbSession(_http, _options, cookie);
+            var member = await session.GetSignedInMemberAsync(ct);
+            return new AuthStatusResult
+            {
+                Site = SiteId,
+                Configured = true,
+                Valid = member is not null,
+                Identity = member,
+                AuthType = Capabilities.AuthType,
+                MaskedCredential = masked,
+                Message = member is not null
+                    ? $"Signed in to ModDB as '{member}'."
+                    : $"{ModDbOptions.SessionCookieEnvVar} is set but ModDB shows no signed-in member. The freeman cookie may have expired; copy a fresh one from your browser."
+            };
+        }
+        catch (ModDbChallengeException ex)
+        {
+            return new AuthStatusResult
+            {
+                Site = SiteId,
+                Configured = true,
+                Valid = false,
+                AuthType = Capabilities.AuthType,
+                MaskedCredential = masked,
+                Message = ex.Message
+            };
+        }
     }
 
     public async Task<ModSummary> GetModAsync(ModTarget target, CancellationToken ct = default)
