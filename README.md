@@ -13,7 +13,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
-    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes to Nexus Mods through the official API, or publishes to ModDB through its web forms with your signed-in session. Without a session cookie it prepares a form kit that you submit in your browser.">
+    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes through an adapter for each site. The Nexus Mods adapter uses the official API. The ModDB adapter works on top of ModDB's own submission system, filling its forms with your signed-in session. Steam Workshop, CurseForge and Modrinth adapters are coming next.">
   </picture>
 </p>
 
