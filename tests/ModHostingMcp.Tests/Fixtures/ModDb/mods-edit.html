@@ -1,0 +1,36 @@
+<html><body>
+<div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+<form name="modsform" method="post" action="/mods/test-mod/edit" enctype="multipart/form-data">
+<input type="hidden" name="formhash" value="0123456789abcdef0123456789abcdef">
+<input type="file" name="icon"><input type="file" name="logo"><input type="file" name="header">
+<input type="text" name="tbd" value="">
+<input type="text" name="year" value="2026">
+<input type="text" name="month" value="12">
+<input type="text" name="day" value="10">
+<select name="genre"><option value="1">Action</option><option value="2" selected>RPG</option></select>
+<select name="theme"><option value="1" selected>Fantasy</option></select>
+<select name="players"><option value="1">Single</option><option value="2" selected>Multi</option></select>
+<select name="game"><option value="0">None</option><option value="7" selected>Oblivion Remastered</option><option value="8">Other Game</option></select>
+<input type="text" name="gamenamer" maxlength="50" value="">
+<input type="text" name="developer" value="">
+<input type="text" name="developernamer" maxlength="50" value="">
+<input type="text" name="homepage" maxlength="150" value="https://example.test/">
+<input type="text" name="tags" maxlength="400" value="multiplayer, rpg">
+<input type="text" name="nameid" maxlength="80" value="test-mod">
+<input type="text" name="name" maxlength="80" required value="Test Mod">
+<textarea name="summary" id="modssummary" required>A test summary that is long enough to pass the minimum length check.</textarea>
+<textarea name="description"><p>Hello &amp; welcome</p></textarea>
+<select name="links[]" multiple>
+<option value="1" selected>Windows</option>
+<option value="2">Linux</option>
+<option value="3" selected>Steam</option>
+</select>
+<input type="checkbox" name="admin[articles]" value="1" checked>
+<input type="checkbox" name="admin[media]" value="1">
+<input type="checkbox" name="admin[downloads]" value="1" checked>
+<input type="submit" name="mods" value="Submit">
+</form>
+<script>
+$("#modssummary").formCounter(1000, 50, "");
+</script>
+</body></html>

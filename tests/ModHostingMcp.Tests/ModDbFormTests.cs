@@ -1,0 +1,111 @@
+using System.Net;
+using ModHostingMcp.Adapters.ModDb;
+using Xunit;
+
+namespace ModHostingMcp.Tests;
+
+public sealed class ModDbFormTests
+{
+    private const string Hash = "0123456789abcdef0123456789abcdef";
+    private static readonly Uri PageUrl = new("https://www.moddb.com/mods/test-mod/downloads/add");
+
+    private static string Fixture(string name) =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ModDb", name));
+
+    private static ModDbPage Page(string html) => new(PageUrl, HttpStatusCode.OK, html);
+
+    [Fact]
+    public void Parse_AddForm_ReadsHashUploadUrlAndLimits()
+    {
+        var form = ModDbForm.Parse(Fixture("downloads-add.html"), PageUrl, "downloadsform");
+
+        Assert.NotNull(form);
+        Assert.Equal(Hash, form.FormHash);
+        Assert.Equal("https://www.moddb.com/mods/test-mod/downloads/add", form.Action.ToString());
+        Assert.Equal($"https://upload.moddb.com/downloads/ajax/upload/{Hash}", form.UploadUrl!.ToString());
+        Assert.Equal((50, 1000), form.TextLimits["summary"]);
+        Assert.Equal(52428800L, form.FileLimits["filedata"].MaxKb);
+        Assert.Contains("zip", form.FileLimits["filedata"].Extensions);
+        Assert.Equal(8192L, form.FileLimits["logo"].MaxKb);
+        var category = form.Fields.Single(f => f.Name == "category");
+        Assert.Equal("select", category.Kind);
+        Assert.True(category.Required);
+        Assert.Contains(("2", "Full Version"), category.Options);
+        Assert.Equal(80, form.Fields.Single(f => f.Name == "name").MaxLength);
+        Assert.Equal("file", form.Fields.Single(f => f.Name == "logo").Kind);
+        Assert.Equal("submit", form.Fields.Single(f => f.Name == "downloads").Kind);
+    }
+
+    [Fact]
+    public void Parse_GuestPage_ReturnsNull()
+    {
+        Assert.Null(ModDbForm.Parse(Fixture("downloads-add-guest.html"), PageUrl, "downloadsform"));
+    }
+
+    [Fact]
+    public void Parse_ArticleForm_ReadsSummaryLimit()
+    {
+        var form = ModDbForm.Parse(Fixture("articles-add.html"), PageUrl, "articlesform");
+        Assert.NotNull(form);
+        Assert.Equal((50, 500), form.TextLimits["summary"]);
+        Assert.Null(form.UploadUrl);
+    }
+
+    [Fact]
+    public void RoundTrip_KeepsEverySelectedOptionAndOnlyCheckedBoxes()
+    {
+        var form = ModDbForm.Parse(Fixture("mods-edit.html"), PageUrl, "modsform")!;
+        var values = form.RoundTripValues();
+
+        Assert.Equal(["1", "3"], values.Where(p => p.Key == "links[]").Select(p => p.Value).ToArray());
+        Assert.Equal("7", Assert.Single(values, p => p.Key == "game").Value);
+        Assert.Equal(["admin[articles]", "admin[downloads]"], values.Where(p => p.Key.StartsWith("admin[")).Select(p => p.Key).ToArray());
+        Assert.DoesNotContain(values, p => p.Key is "icon" or "logo" or "header");
+        Assert.Contains(new KeyValuePair<string, string>("formhash", Hash), values);
+        Assert.Contains(new KeyValuePair<string, string>("description", "<p>Hello & welcome</p>"), values);
+        Assert.Contains(new KeyValuePair<string, string>("mods", "Submit"), values);
+    }
+
+    [Fact]
+    public void Fingerprint_ChangesWhenAnyValueChanges_AndIgnoresFormHash()
+    {
+        var html = Fixture("mods-edit.html");
+        var baseline = ModDbForm.Parse(html, PageUrl, "modsform")!.Fingerprint();
+
+        Assert.Matches("^[0-9a-f]{64}$", baseline);
+        Assert.Equal(baseline, ModDbForm.Parse(html.Replace(Hash, "fedcba9876543210fedcba9876543210"), PageUrl, "modsform")!.Fingerprint());
+        Assert.NotEqual(baseline, ModDbForm.Parse(html.Replace("Test Mod", "Test Mod 2"), PageUrl, "modsform")!.Fingerprint());
+        Assert.NotEqual(baseline, ModDbForm.Parse(html.Replace("name=\"admin[media]\" value=\"1\"", "name=\"admin[media]\" value=\"1\" checked"), PageUrl, "modsform")!.Fingerprint());
+        Assert.NotEqual(baseline, ModDbForm.Parse(html.Replace("<option value=\"2\">Linux", "<option value=\"2\" selected>Linux"), PageUrl, "modsform")!.Fingerprint());
+    }
+
+    [Fact]
+    public void ParsePostResult_Success_Errors_SingleError_Awaiting()
+    {
+        var ok = ModDbForm.ParsePostResult(Page(Fixture("post-success.html")), "downloadsform");
+        Assert.True(ok.Success);
+        Assert.False(ok.AwaitingAuthorisation);
+        Assert.Empty(ok.Errors);
+
+        var two = ModDbForm.ParsePostResult(Page(Fixture("post-error.html")), "downloadsform");
+        Assert.False(two.Success);
+        Assert.Equal(["Name is required", "Summary is too short"], two.Errors);
+
+        var one = ModDbForm.ParsePostResult(Page(Fixture("post-error-single.html")), "downloadsform");
+        Assert.False(one.Success);
+        Assert.Equal(["The logo file is too large"], one.Errors);
+
+        var awaiting = ModDbForm.ParsePostResult(
+            Page("<html><body><a id=\"downloadmirrorstoggle\"></a><p>This file is currently awaiting authorisation.</p></body></html>"),
+            "downloadsform");
+        Assert.True(awaiting.Success);
+        Assert.True(awaiting.AwaitingAuthorisation);
+    }
+
+    [Fact]
+    public void ParsePostResult_NonFileForm_SucceedsWhenFormIsGone()
+    {
+        Assert.True(ModDbForm.ParsePostResult(Page("<html><body><h1>Mod</h1></body></html>"), "modsform").Success);
+        Assert.False(ModDbForm.ParsePostResult(Page(Fixture("mods-edit.html")), "modsform").Success);
+    }
+}
