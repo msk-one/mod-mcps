@@ -66,6 +66,10 @@ public sealed class ModDbWriteTests : IDisposable
             .Replace("test-mod", Slug, StringComparison.Ordinal)
             .Replace("0123456789abcdef0123456789abcdef", hash, StringComparison.Ordinal);
 
+    /// <summary>ModDB's error page for a form: the form comes back with the error tooltip.</summary>
+    private static string ErrorPage(string formName) =>
+        Fixture("post-error.html").Replace("downloadsform", formName, StringComparison.Ordinal);
+
     private static HttpResponseMessage Html(string html, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status) { Content = new StringContent(html, Encoding.UTF8, "text/html") };
 
@@ -507,6 +511,16 @@ public sealed class ModDbWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task Publish_Live_TooltipWithoutForm_AsksToCheckBeforeRetrying()
+    {
+        var fake = new FakeModDb(HashA) { FormPost = _ => Html(Fixture("post-tooltip-no-form.html")) };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/skyrim-overhaul/downloads");
+    }
+
+    [Fact]
     public async Task Publish_Live_ChallengeAfterPost_AsksToCheckBeforeRetrying()
     {
         // ModDB accepted the post (302 to the new file) and the next GET was challenged.
@@ -914,7 +928,7 @@ public sealed class ModDbWriteTests : IDisposable
     [Fact]
     public async Task UpdatePage_Live_FormErrors_SayNothingChanged()
     {
-        var fake = new FakeEdit { PostResponse = () => Html(Fixture("post-error.html")) };
+        var fake = new FakeEdit { PostResponse = () => Html(ErrorPage("modsform")) };
         var sha = ParsedEditForm(fake.EditPage).Fingerprint();
         var res = await UpdatePage(Adapter(fake.Handler),
             new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
@@ -1176,7 +1190,7 @@ public sealed class ModDbWriteTests : IDisposable
     [Fact]
     public async Task Changelog_Live_FormErrors_SayNothingWasPosted()
     {
-        var fake = new FakeNews { PostResponse = () => Html(Fixture("post-error.html")) };
+        var fake = new FakeNews { PostResponse = () => Html(ErrorPage("articlesform")) };
         var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
 
         Assert.False(res.Success);
@@ -1215,6 +1229,16 @@ public sealed class ModDbWriteTests : IDisposable
     public async Task Changelog_Live_NetworkErrorDuringPost_AsksToCheckBeforeRetrying()
     {
         var fake = new FakeNews { PostResponse = () => throw new HttpRequestException("Connection reset by peer") };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}/articles");
+    }
+
+    [Fact]
+    public async Task Changelog_Live_TooltipWithoutForm_AsksToCheckBeforeRetrying()
+    {
+        var fake = new FakeNews { PostResponse = () => Html(Fixture("post-tooltip-no-form.html")) };
         var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
 
         Assert.False(res.Success);

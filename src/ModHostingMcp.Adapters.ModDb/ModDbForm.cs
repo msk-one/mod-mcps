@@ -14,9 +14,9 @@ public sealed record ModDbFormField(
     int? MaxLength,
     bool Required);
 
-/// <param name="Refused">True only when ModDB answered 2xx with its error tooltip, so it rejected the post and
-/// created nothing. False with <c>Success</c> false means the result page was not recognized and the post
-/// may have gone through.</param>
+/// <param name="Refused">True only when ModDB answered 2xx with the same form again and its error tooltip, so it
+/// rejected the post and created nothing. False with <c>Success</c> false means the result was not recognized
+/// and the post may have gone through.</param>
 public sealed record ModDbPostOutcome(
     bool Success,
     bool AwaitingAuthorisation,
@@ -233,7 +233,9 @@ public sealed partial record ModDbForm(
                 : $"ModDB answered with HTTP {(int)page.Status}.");
         }
 
-        return new ModDbPostOutcome(success, awaiting && success, errors, page.FinalUrl, statusOk && tooltip is not null);
+        // A failed post returns the form again with the tooltip. A tooltip on any other page is not a refusal.
+        var refused = statusOk && tooltip is not null && formStillThere;
+        return new ModDbPostOutcome(success, awaiting && success, errors, page.FinalUrl, refused);
     }
 
     private static string Clean(HtmlNode node) =>

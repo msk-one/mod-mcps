@@ -197,4 +197,29 @@ public sealed class ModDbFormTests
         Assert.True(outcome.Refused);
         Assert.Equal(["Name is required", "Summary is too short"], outcome.Errors);
     }
+
+    [Theory]
+    [InlineData("downloadsform")]
+    [InlineData("articlesform")]
+    [InlineData("modsform")]
+    public void ParsePostResult_TooltipWithoutForm_IsNotRefused(string formName)
+    {
+        // A page with a notice in the error tooltip but no form is not the form coming back, so the post may have gone through.
+        var outcome = ModDbForm.ParsePostResult(Page(Fixture("post-tooltip-no-form.html")), formName);
+
+        Assert.False(outcome.Success);
+        Assert.False(outcome.Refused);
+    }
+
+    [Theory]
+    [InlineData("articlesform")]
+    [InlineData("modsform")]
+    public void ParsePostResult_TooltipWithItsOwnForm_IsRefused(string formName)
+    {
+        var html = Fixture("post-error.html").Replace("downloadsform", formName, StringComparison.Ordinal);
+        Assert.True(ModDbForm.ParsePostResult(Page(html), formName).Refused);
+
+        // The error page of another form is not this form coming back.
+        Assert.False(ModDbForm.ParsePostResult(Page(Fixture("post-error.html")), formName).Refused);
+    }
 }
