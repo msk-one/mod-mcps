@@ -149,6 +149,8 @@ public sealed class ModHostingTools
         [Description("Path to a unified mod-manifest.json file.")] string? manifest_path = null,
         [Description("Version string (overrides manifest version if provided).")] string? version = null,
         [Description("Local mod archive path (overrides manifest artifact.path if provided).")] string? archive_path = null,
+        [Description("Public URL of the archive, for sites that fetch it themselves such as ModDB (overrides manifest artifact.url if provided).")] string? archive_url = null,
+        [Description("Local preview image path, required by ModDB for new files (overrides the manifest target previewImage if provided).")] string? preview_image_path = null,
         [Description("Game domain slug (single-site mode).")] string? game_domain = null,
         [Description("Mod ID (single-site mode, e.g. Nexus Mods mod ID).")] string? mod_id = null,
         [Description("Mod slug (single-site mode, e.g. ModDB slug).")] string? mod_slug = null,
@@ -209,7 +211,9 @@ public sealed class ModHostingTools
                     DescriptionMarkdown = loaded.DescriptionMarkdown,
                     UpdateModVersion = loaded.Manifest.Artifact?.UpdateModVersion ?? true,
                     ArchiveExistingFile = loaded.Manifest.Artifact?.ArchiveExistingFile ?? true,
-                    StagingOutputDir = staging_output_dir ?? cfg.StagingDir
+                    StagingOutputDir = staging_output_dir ?? cfg.StagingDir,
+                    ArchiveUrl = !string.IsNullOrWhiteSpace(archive_url) ? archive_url : loaded.Manifest.Artifact?.Url,
+                    PreviewImagePath = !string.IsNullOrWhiteSpace(preview_image_path) ? preview_image_path : loaded.ResolvePreviewImage(cfg)
                 };
 
                 results.Add(await adapter.PublishReleaseAsync(req, effectiveDryRun, ct));
@@ -252,7 +256,9 @@ public sealed class ModHostingTools
             FileDisplayName = file_display_name,
             Category = category ?? "main",
             ChangelogMarkdown = changelog_markdown,
-            StagingOutputDir = staging_output_dir
+            StagingOutputDir = staging_output_dir,
+            ArchiveUrl = archive_url,
+            PreviewImagePath = preview_image_path
         }, effectiveDryRun, ct);
 
         return Serialize(new
@@ -270,6 +276,7 @@ public sealed class ModHostingTools
         [Description("Changelog text in Markdown or plain text.")] string changelog_markdown,
         [Description("Mod ID (required for Nexus Mods).")] string? mod_id = null,
         [Description("Mod slug (required for ModDB).")] string? mod_slug = null,
+        [Description("Local preview image path for the news article, required by ModDB.")] string? preview_image_path = null,
         [Description("Optional staging output directory root.")] string? staging_output_dir = null,
         [Description("Preview without writing live changes. Defaults to true.")] bool? dry_run = null,
         CancellationToken ct = default)
@@ -287,7 +294,8 @@ public sealed class ModHostingTools
             },
             Version = version,
             ChangelogMarkdown = changelog_markdown,
-            StagingOutputDir = staging_output_dir
+            StagingOutputDir = staging_output_dir,
+            PreviewImagePath = preview_image_path
         }, effectiveDryRun, ct);
 
         return Serialize(result);

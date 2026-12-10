@@ -50,6 +50,9 @@ public sealed record ModArtifactSpec
     [JsonPropertyName("path")]
     public required string Path { get; init; }
 
+    [JsonPropertyName("url")]
+    public string? Url { get; init; }
+
     [JsonPropertyName("displayName")]
     public string? DisplayName { get; init; }
 
@@ -88,6 +91,9 @@ public sealed record ModSiteTargetConfig
 
     [JsonPropertyName("category")]
     public string? Category { get; init; }
+
+    [JsonPropertyName("previewImage")]
+    public string? PreviewImage { get; init; }
 
     [JsonPropertyName("stagingDir")]
     public string? StagingDir { get; init; }

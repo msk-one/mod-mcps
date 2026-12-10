@@ -45,6 +45,10 @@ public sealed record PublishReleaseRequest
     /// <summary>Null leaves it to the site: a new file defaults to true, and a new version is not changed.</summary>
     public bool? AllowModManagerDownload { get; init; }
     public string? StagingOutputDir { get; init; }
+    /// <summary>Public URL of the archive, for sites that fetch it themselves (ModDB). Null means upload the local ArchivePath.</summary>
+    public string? ArchiveUrl { get; init; }
+    /// <summary>Local preview image, for sites that require one on new files and news articles (ModDB). Nexus ignores it.</summary>
+    public string? PreviewImagePath { get; init; }
 }
 
 public sealed record UpdateChangelogRequest
@@ -54,6 +58,8 @@ public sealed record UpdateChangelogRequest
     public required string Version { get; init; }
     public required string ChangelogMarkdown { get; init; }
     public string? StagingOutputDir { get; init; }
+    /// <summary>Local preview image for the news article (ModDB). Nexus ignores it.</summary>
+    public string? PreviewImagePath { get; init; }
 }
 
 public sealed record StagedReleaseKit
