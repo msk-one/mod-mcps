@@ -120,6 +120,16 @@ public sealed class McpEndToEndTests
                 Assert.Empty(mockUpstream.Calls);
                 Assert.Contains("\"dryRun\": true", dryJson);
 
+                // A ModDB target set by modSlug alone is ready for a new file, not missing its page.
+                var (planErr, planJson) = await client.CallToolTextAsync("plan_sync", new Dictionary<string, object?>
+                {
+                    ["manifest_path"] = manifestPath
+                });
+                Assert.False(planErr);
+                Assert.Contains("upload_new_file", planJson);
+                Assert.DoesNotContain("create_mod_page_first", planJson);
+                Assert.Empty(mockUpstream.Calls);
+
                 // Live multi-site publish executes Nexus v3 upload AND writes ModDB staging kit!
                 var (liveErr, liveJson) = await client.CallToolTextAsync("publish_release", new Dictionary<string, object?>
                 {

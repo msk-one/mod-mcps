@@ -35,8 +35,14 @@ public sealed class ModDbSession
     public async Task<string?> GetSignedInMemberAsync(CancellationToken ct)
     {
         var page = await GetAsync($"{_options.BaseUrl}/", ct);
+        return ParseSignedInMember(page.Html);
+    }
+
+    /// <summary>Returns the member name id in a page's search box, or null when the page shows no signed-in member.</summary>
+    public static string? ParseSignedInMember(string html)
+    {
         var doc = new HtmlDocument();
-        doc.LoadHtml(page.Html);
+        doc.LoadHtml(html);
 
         var href = doc.DocumentNode
             .SelectSingleNode("//*[@id='searchbox']//span[contains(concat(' ', normalize-space(@class), ' '), ' member ')]//a")

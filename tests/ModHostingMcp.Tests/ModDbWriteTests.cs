@@ -256,12 +256,54 @@ public sealed class ModDbWriteTests : IDisposable
     public async Task Publish_DryRun_SummaryTooShort_Fails()
     {
         var fake = new FakeModDb();
-        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.FileDescription = "Too short."), dryRun: true);
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(
+            Request(b =>
+            {
+                b.FileDescription = "Too short.";
+                b.ChangelogMarkdown = "- Tiny fix";
+            }),
+            dryRun: true);
 
         Assert.False(res.Success);
         Assert.Contains("summary", res.Summary);
-        Assert.Contains("50", res.Summary);
+        Assert.Contains("file description", res.Summary);
+        Assert.Contains("changelog", res.Summary);
+        Assert.Contains("50 to 1000", res.Summary);
         Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_ShortDescription_FallsBackToChangelog()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.FileDescription = "Great mod"), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var plain = ModDbHtml.PlainText(Changelog, 1000);
+        Assert.Contains(res.PlannedSteps, s => s.Contains($"a {plain.Length}-character summary", StringComparison.Ordinal));
+        Assert.Contains(res.Warnings, w => w.Contains("changelog", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Publish_Live_ShortDescription_PostsChangelogSummary()
+    {
+        var fake = new FakeModDb(HashA);
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.FileDescription = "Great mod"), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Equal(ModDbHtml.PlainText(Changelog, 1000), Value(Assert.Single(fake.FormPosts), "summary"));
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_DescriptionThatFits_IsUsedAsSummary()
+    {
+        var description = new string('x', 60);
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.FileDescription = description), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains(res.PlannedSteps, s => s.Contains("a 60-character summary", StringComparison.Ordinal));
+        Assert.Empty(res.Warnings);
     }
 
     [Fact]
@@ -461,6 +503,17 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Equal(ExpiredMessage, res.Summary);
         Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
         Assert.Empty(fake.UploadUrls);
+    }
+
+    [Fact]
+    public async Task Publish_SignedInWithoutPermission_SaysSo()
+    {
+        var fake = new FakeModDb { AddPage = Fixture("downloads-add-no-permission.html") };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal("Signed in to ModDB as testmember, but this account cannot add files to skyrim-overhaul.", res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
     }
 
     [Fact]

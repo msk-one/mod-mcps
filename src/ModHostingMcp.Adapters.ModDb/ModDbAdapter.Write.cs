@@ -76,12 +76,11 @@ public sealed partial class ModDbAdapter
                        ?? $"{await ReadModNameAsync(session, slug, ct)} {request.Version}";
 
             // The form is loaded last: the upload and the post must use the hash of this page load.
-            var form = await LoadFormAsync(session, addUrl, FileFormName, ct);
+            var form = await LoadFormAsync(session, addUrl, FileFormName, $"add files to {slug}", ct);
 
             var problems = new List<string>();
-            var summaryMax = form.TextLimits.TryGetValue("summary", out var summaryLimit) ? summaryLimit.Max : FileSummaryMaxLength;
-            var summary = Blank(request.FileDescription)
-                          ?? ModDbHtml.PlainText(request.ChangelogMarkdown ?? string.Empty, summaryMax);
+            var notes = new List<string>();
+            var summary = ChooseFileSummary(form, request.FileDescription, request.ChangelogMarkdown, problems, notes) ?? string.Empty;
             var description = string.IsNullOrWhiteSpace(request.ChangelogMarkdown)
                 ? string.Empty
                 : ModDbHtml.FromMarkdown(request.ChangelogMarkdown);
@@ -89,8 +88,6 @@ public sealed partial class ModDbAdapter
             var category = ResolveFileCategory(form, request.Category, problems);
             CheckText(form, "name", name, FileNameMaxLength, problems,
                 "Set a shorter file_display_name.");
-            CheckText(form, "summary", summary, FileSummaryMaxLength, problems,
-                "It comes from the file description (the manifest summary), else from the changelog.");
             var preview = CheckPreviewImage(request.PreviewImagePath, form, problems);
             var uploadUrl = form.UploadUrl;
             if (uploadUrl is null)
@@ -154,7 +151,8 @@ public sealed partial class ModDbAdapter
                     WebUrl = addUrl,
                     Summary = $"[DRY RUN] Signed in to ModDB as '{member}'. Every value fits the add-file form for '{slug}'. " +
                               "Running with dry_run=false loads a fresh form, uploads the build and posts the form.",
-                    PlannedSteps = steps
+                    PlannedSteps = steps,
+                    Warnings = notes
                 };
             }
 
@@ -169,11 +167,11 @@ public sealed partial class ModDbAdapter
                 return Failed(
                     $"ModDB did not accept the add-file form: {string.Join(" ", outcome.Errors)} " +
                     "Nothing was published. Run again to load a fresh form and upload again.",
-                    outcome.Errors) with { PlannedSteps = steps };
+                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps };
             }
 
             var fileSlug = SlugAfter(outcome.FinalUrl, "downloads");
-            var warnings = new List<string>();
+            var warnings = new List<string>(notes);
             if (outcome.AwaitingAuthorisation)
             {
                 warnings.Add("ModDB shows the file as awaiting authorisation; it appears publicly once ModDB staff approve it.");
@@ -252,10 +250,11 @@ public sealed partial class ModDbAdapter
     }
 
     /// <summary>
-    /// GETs a form page and parses the named form. A page without the form means the session
-    /// has lapsed (ModDB answers 200 with a permission notice).
+    /// GETs a form page and parses the named form. ModDB answers 200 with a permission notice and no form
+    /// both when the session has lapsed and when the member may not do this; the page's search box tells
+    /// them apart. <paramref name="deniedAction"/> completes "this account cannot ...", e.g. "add files to my-mod".
     /// </summary>
-    private async Task<ModDbForm> LoadFormAsync(ModDbSession session, string url, string formName, CancellationToken ct)
+    private async Task<ModDbForm> LoadFormAsync(ModDbSession session, string url, string formName, string deniedAction, CancellationToken ct)
     {
         EnsureRobotsAllowed(url);
         var page = await session.GetAsync(url, ct);
@@ -264,8 +263,14 @@ public sealed partial class ModDbAdapter
             throw new ModDbWriteException($"ModDB returned HTTP {(int)page.Status} for '{page.FinalUrl}'.");
         }
 
-        var form = ModDbForm.Parse(page.Html, page.FinalUrl, formName)
-                   ?? throw new ModDbWriteException(SessionExpiredMessage);
+        var form = ModDbForm.Parse(page.Html, page.FinalUrl, formName);
+        if (form is null)
+        {
+            var member = ModDbSession.ParseSignedInMember(page.Html);
+            throw new ModDbWriteException(member is null
+                ? SessionExpiredMessage
+                : $"Signed in to ModDB as {member}, but this account cannot {deniedAction}.");
+        }
 
         if (form.FormHash.Length == 0)
         {
@@ -383,6 +388,55 @@ public sealed partial class ModDbAdapter
         return content;
     }
 
+    /// <summary>
+    /// Picks the file summary: the file description when it fits the form's summary limits, else the
+    /// changelog as plain text when that fits. When neither does, adds one problem naming both sources.
+    /// </summary>
+    private static string? ChooseFileSummary(
+        ModDbForm form, string? fileDescription, string? changelogMarkdown, List<string> problems, List<string> notes)
+    {
+        if (form.Fields.All(f => f.Name != "summary"))
+        {
+            problems.Add("The ModDB form has no 'summary' field. ModDB may have changed the page.");
+            return null;
+        }
+
+        var (min, max) = TextRange(form, "summary", FileSummaryMaxLength);
+        var given = Blank(fileDescription);
+        if (given is not null && given.Length >= min && given.Length <= max)
+        {
+            return given;
+        }
+
+        var fromChangelog = ModDbHtml.PlainText(changelogMarkdown ?? string.Empty, max);
+        var described = given is null ? "is not set" : $"is {given.Length} characters";
+        if (fromChangelog.Length >= Math.Max(min, 1))
+        {
+            notes.Add($"The file description (the manifest summary) {described}, outside ModDB's {min} to {max}, so the file summary comes from the changelog.");
+            return fromChangelog;
+        }
+
+        problems.Add(
+            $"The file summary must be {min} to {max} characters. The file description (the manifest summary) {described}, " +
+            $"and the changelog gives {fromChangelog.Length} characters of text. Write a longer manifest summary or changelog.");
+        return null;
+    }
+
+    /// <summary>The (min, max) length a form allows for a text field: its counter limits, capped by maxlength.</summary>
+    private static (int Min, int Max) TextRange(ModDbForm form, string field, int fallbackMax)
+    {
+        var formField = form.Fields.FirstOrDefault(f => f.Name == field);
+        var (min, max) = form.TextLimits.TryGetValue(field, out var limit)
+            ? limit
+            : (formField?.Required == true ? 1 : 0, formField?.MaxLength ?? fallbackMax);
+        if (formField?.MaxLength is { } maxLength)
+        {
+            max = Math.Min(max, maxLength);
+        }
+
+        return (min, max);
+    }
+
     /// <summary>Checks a text value against the form's counter limits and maxlength; adds a problem when it does not fit.</summary>
     private static void CheckText(ModDbForm form, string field, string value, int fallbackMax, List<string> problems, string? hint = null)
     {
@@ -393,14 +447,7 @@ public sealed partial class ModDbAdapter
             return;
         }
 
-        var (min, max) = form.TextLimits.TryGetValue(field, out var limit)
-            ? limit
-            : (formField.Required ? 1 : 0, formField.MaxLength ?? fallbackMax);
-        if (formField.MaxLength is { } maxLength)
-        {
-            max = Math.Min(max, maxLength);
-        }
-
+        var (min, max) = TextRange(form, field, fallbackMax);
         var suffix = hint is null ? string.Empty : $" {hint}";
         if (value.Trim().Length == 0 && (min > 0 || formField.Required))
         {
