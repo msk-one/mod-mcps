@@ -66,6 +66,26 @@ public sealed class ModDbSessionTests
         Assert.Equal(new Uri("https://elsewhere.test/x"), page.FinalUrl);
     }
 
+    [Theory]
+    [InlineData("http://mock.moddb.test/x")]
+    [InlineData("https://mock.moddb.test:8443/x")]
+    public async Task Session_RedirectToHttpOnSameHost_DropsCookie(string target)
+    {
+        var cookies = new List<string?>();
+        var handler = new RecordingHttpHandler(req =>
+        {
+            cookies.Add(req.Headers.TryGetValues("Cookie", out var v) ? string.Join(";", v) : null);
+            return cookies.Count == 1 ? Redirect(HttpStatusCode.Found, target) : Html("ok");
+        });
+        var session = new ModDbSession(
+            new HttpClient(handler), Options() with { MinRequestInterval = TimeSpan.Zero }, "abc123", new FakeTimeProvider());
+
+        var page = await session.GetAsync($"{BaseUrl}/x", CancellationToken.None);
+
+        Assert.Equal(["freeman=abc123", null], cookies);
+        Assert.Equal(new Uri(target), page.FinalUrl);
+    }
+
     [Fact]
     public async Task Session_PostSeeOther_FollowsWithGetAndCookie()
     {

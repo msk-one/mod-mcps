@@ -17,7 +17,7 @@ public sealed class ModDbSession
     private readonly ModDbOptions _options;
     private readonly string _freemanCookie;
     private readonly TimeProvider _time;
-    private readonly string _baseHost;
+    private readonly Uri _baseUri;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Queue<DateTimeOffset> _window = new();
     private DateTimeOffset? _lastRequest;
@@ -28,7 +28,7 @@ public sealed class ModDbSession
         _options = options;
         _freemanCookie = freemanCookie;
         _time = time ?? TimeProvider.System;
-        _baseHost = new Uri(options.BaseUrl).Host;
+        _baseUri = new Uri(options.BaseUrl);
     }
 
     /// <summary>Returns the member name id shown on the home page, or null when not signed in.</summary>
@@ -87,10 +87,17 @@ public sealed class ModDbSession
 
     private async Task PrepareHopAsync(Uri url, HttpRequestMessage req, CancellationToken ct)
     {
-        if (string.Equals(url.Host, _baseHost, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(url.Host, _baseUri.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        await WaitForTurnAsync(ct);
+
+        // The cookie only goes to the exact origin: same scheme, host and port as BaseUrl.
+        if (url.Scheme == _baseUri.Scheme && url.Port == _baseUri.Port)
         {
             req.Headers.TryAddWithoutValidation("Cookie", $"freeman={_freemanCookie}");
-            await WaitForTurnAsync(ct);
         }
     }
 
