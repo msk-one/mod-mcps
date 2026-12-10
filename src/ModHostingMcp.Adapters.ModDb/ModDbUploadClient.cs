@@ -78,6 +78,12 @@ public sealed class ModDbUploadClient(HttpClient http, ModDbOptions options, Tim
         if (json is not null)
         {
             ThrowIfError(json.Value);
+            // Checked here and not in ThrowIfError: the URL upload reads its own failure detail from wget.output.
+            if (json.Value.ValueKind == JsonValueKind.Object
+                && json.Value.TryGetProperty("success", out var success) && !IsTruthy(success))
+            {
+                throw new ModDbUploadException($"ModDB's upload host did not report success for '{info.Name}': {Truncate(body)}");
+            }
         }
 
         return info.Name;

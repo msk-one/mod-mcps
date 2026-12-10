@@ -53,6 +53,30 @@ public sealed class ModDbUploadClientTests
         Assert.Contains("Bad file", ex.Message);
     }
 
+    [Theory]
+    [InlineData("""{"success": false}""")]
+    [InlineData("""{"success": false, "text": "Upload interrupted"}""")]
+    [InlineData("""{"success": 0}""")]
+    public async Task Local_SuccessFalse_Throws(string json)
+    {
+        var path = TempFile("build-1.3.0.zip");
+        var handler = new RecordingHttpHandler(_ => Json(json));
+        var ex = await Assert.ThrowsAsync<ModDbUploadException>(() =>
+            new ModDbUploadClient(new HttpClient(handler), Opts()).UploadLocalAsync(UploadUrl, path, default));
+        Assert.Contains("success", ex.Message);
+    }
+
+    [Fact]
+    public async Task Local_SuccessFalse_LongBodyIsTruncated()
+    {
+        var path = TempFile("build-1.3.0.zip");
+        var body = $$"""{"success": false, "text": "{{new string('x', 5000)}}"}""";
+        var handler = new RecordingHttpHandler(_ => Json(body));
+        var ex = await Assert.ThrowsAsync<ModDbUploadException>(() =>
+            new ModDbUploadClient(new HttpClient(handler), Opts()).UploadLocalAsync(UploadUrl, path, default));
+        Assert.True(ex.Message.Length < 1000, $"Message is {ex.Message.Length} characters");
+    }
+
     [Fact]
     public async Task Local_Challenge_ThrowsChallengeException()
     {
