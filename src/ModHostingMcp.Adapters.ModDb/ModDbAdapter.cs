@@ -6,20 +6,29 @@ using ModHostingMcp.Core.Services;
 namespace ModHostingMcp.Adapters.ModDb;
 
 /// <summary>
-/// ModDB adapter providing public HTML/RSS read access and deterministic Release Staging Kits
-/// for creation/upload/news maintenance (since ModDB has no official public write API).
+/// ModDB adapter: public HTML/RSS reads, form-based writes through a signed-in web session
+/// (MODDB_FREEMAN_COOKIE), and Release Staging Kits when no session cookie is set.
 /// Strictly respects robots.txt and never bypasses anti-bot or CAPTCHA challenges.
 /// </summary>
-public sealed class ModDbAdapter : IModSiteAdapter
+public sealed partial class ModDbAdapter : IModSiteAdapter
 {
     private readonly HttpClient _http;
     private readonly ReleaseStager _stager;
     private readonly ModDbOptions _options;
     private readonly ICredentialResolver _credentials;
+    private readonly HttpClient _uploadHttp;
 
-    public ModDbAdapter(HttpClient http, ReleaseStager stager, ModDbOptions? options = null, ICredentialResolver? credentials = null)
+    /// <param name="uploadHttp">Client for ModDB's upload host. It carries no cookie and should have no
+    /// timeout of its own (ModDbOptions.UploadTimeout bounds uploads). Defaults to <paramref name="http"/>.</param>
+    public ModDbAdapter(
+        HttpClient http,
+        ReleaseStager stager,
+        ModDbOptions? options = null,
+        ICredentialResolver? credentials = null,
+        HttpClient? uploadHttp = null)
     {
         _http = http;
+        _uploadHttp = uploadHttp ?? http;
         _stager = stager;
         _options = options ?? new ModDbOptions();
         _credentials = credentials ?? new CredentialResolver();
@@ -34,16 +43,16 @@ public sealed class ModDbAdapter : IModSiteAdapter
         CanReadMod = true,
         CanListFiles = true,
         CanCreateModPage = false,
-        CanEditModMetadata = false,
-        CanUploadNewFile = false,
-        CanPushFileVersion = false,
-        CanUpdateChangelog = false,
+        CanEditModMetadata = true,
+        CanUploadNewFile = true,
+        CanPushFileVersion = true,
+        CanUpdateChangelog = true,
         CanManageDependencies = false,
         SupportsStagedReleaseKit = true,
-        AuthType = "None for public read; web browser session required for uploads/edits",
-        AuthEnvVar = "(none)",
-        MarkupFormat = "BBCode",
-        Notes = "ModDB has no official public write/upload REST API. This adapter parses public mod pages and official RSS feeds for read/sync operations, and generates validated BBCode Release Staging Kits with direct ModDB upload/edit URLs for authoring."
+        AuthType = "ModDB session cookie (freeman)",
+        AuthEnvVar = ModDbOptions.SessionCookieEnvVar,
+        MarkupFormat = "html",
+        Notes = "ModDB has no public write API. With MODDB_FREEMAN_COOKIE set, writes go through ModDB's own web forms as the signed-in member: each run loads the form, checks every value against the form's limits, uploads the build to ModDB's upload host (from disk, or from archive_url) and posts the form. A new release is always a new file entry. Dry runs only read the forms. Without the cookie, publishing generates a Release Staging Kit for browser submission. Public reads use mod pages and RSS feeds."
     };
 
     public IReadOnlyList<SiteActionDescriptor> SiteActions { get; } =
@@ -227,6 +236,25 @@ public sealed class ModDbAdapter : IModSiteAdapter
 
     public async Task<PublishReleaseResult> PublishReleaseAsync(PublishReleaseRequest request, bool dryRun, CancellationToken ct = default)
     {
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is not null)
+        {
+            return await PublishReleaseLiveAsync(request, cookie, dryRun, ct);
+        }
+
+        var staged = await StageReleaseKitAsync(request, dryRun, ct);
+        return staged with
+        {
+            Warnings =
+            [
+                .. staged.Warnings,
+                $"{ModDbOptions.SessionCookieEnvVar} is not set, so nothing was posted to ModDB. To publish directly, sign in at moddb.com, copy the value of the 'freeman' cookie and set it as {ModDbOptions.SessionCookieEnvVar}."
+            ]
+        };
+    }
+
+    private async Task<PublishReleaseResult> StageReleaseKitAsync(PublishReleaseRequest request, bool dryRun, CancellationToken ct)
+    {
         var slug = ResolveSlug(request.Target);
         var inspection = await _stager.InspectArchiveAsync(request.ArchivePath, ct);
 
@@ -409,7 +437,7 @@ public sealed class ModDbAdapter : IModSiteAdapter
                 var desc = GetOptionalParam(parameters, "description_markdown");
                 var outDir = GetOptionalParam(parameters, "output_dir");
 
-                var res = await PublishReleaseAsync(new PublishReleaseRequest
+                var res = await StageReleaseKitAsync(new PublishReleaseRequest
                 {
                     Site = SiteId,
                     Target = new ModTarget { Site = SiteId, ModSlug = slug },

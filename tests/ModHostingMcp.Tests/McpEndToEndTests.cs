@@ -69,7 +69,11 @@ public sealed class McpEndToEndTests
             var serverOptions = new ServerOptions { Transport = "http", Host = "127.0.0.1", Port = port, EndpointPath = "/mcp", DefaultDryRun = true };
             var app = ServerBootstrap.BuildHttpApp(
                 serverOptions,
-                credentialResolver: new CredentialResolver(new Dictionary<string, string?> { ["NEXUSMODS_API_KEY"] = "e2e-nexus-key" }),
+                credentialResolver: new CredentialResolver(new Dictionary<string, string?>
+                {
+                    ["NEXUSMODS_API_KEY"] = "e2e-nexus-key",
+                    [ModDbOptions.SessionCookieEnvVar] = null
+                }),
                 httpHandler: mockUpstream,
                 nexusOptions: new NexusModsOptions
                 {

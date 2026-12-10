@@ -156,7 +156,8 @@ public sealed class ModDbAdapterTests
             var adapter = new ModDbAdapter(
                 new HttpClient(new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP needed for staging"))),
                 new ReleaseStager(),
-                new ModDbOptions { BaseUrl = "https://www.moddb.com" });
+                new ModDbOptions { BaseUrl = "https://www.moddb.com" },
+                new CredentialResolver(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = null }));
 
             var res = await adapter.PublishReleaseAsync(new PublishReleaseRequest
             {

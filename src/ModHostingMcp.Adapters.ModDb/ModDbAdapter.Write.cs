@@ -1,0 +1,528 @@
+using System.Net.Http.Headers;
+using System.Text;
+using ModHostingMcp.Core.Models;
+using ModHostingMcp.Core.Services;
+
+namespace ModHostingMcp.Adapters.ModDb;
+
+/// <summary>
+/// A ModDB write that stopped before anything was posted: an expired session, a changed page,
+/// or values the form would refuse. <see cref="Problems"/> lists each refused value.
+/// </summary>
+public sealed class ModDbWriteException(string message, IReadOnlyList<string>? problems = null)
+    : InvalidOperationException(message)
+{
+    public IReadOnlyList<string> Problems { get; } = problems ?? [];
+}
+
+/// <summary>A file to send as one part of a form post.</summary>
+internal sealed record ModDbFilePart(string FieldName, string Path);
+
+/// <summary>
+/// Writes through ModDB's own web forms with a signed-in session. Every flow follows the same steps:
+/// open a session (signed-in check), load the form (fresh formhash), check every value against the
+/// form's limits, then on a live run upload if needed, post the round-tripped form with overrides and
+/// read the result page.
+/// </summary>
+public sealed partial class ModDbAdapter
+{
+    internal const string SessionExpiredMessage =
+        "ModDB session expired or not signed in; sign in again and update MODDB_FREEMAN_COOKIE";
+
+    private const string FileFormName = "downloadsform";
+    private const int FileNameMaxLength = 80;
+    private const int FileSummaryMaxLength = 1000;
+    private const long LocalUploadCeilingBytes = 30_000_000_000;
+
+    private static readonly IReadOnlyDictionary<string, string> FileCategoryAliases =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["main"] = "2",
+            ["patch"] = "4",
+            ["update"] = "4",
+            ["server"] = "5",
+            ["optional"] = "24",
+            ["miscellaneous"] = "24"
+        };
+
+    private async Task<PublishReleaseResult> PublishReleaseLiveAsync(
+        PublishReleaseRequest request, string cookie, bool dryRun, CancellationToken ct)
+    {
+        var slug = ResolveSlug(request.Target);
+        var addUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/downloads/add";
+        var mode = dryRun ? "dry_run" : "live_web";
+        var archiveUrl = Blank(request.ArchiveUrl);
+        ArchiveInspection? archive = null;
+
+        PublishReleaseResult Failed(string summary, IReadOnlyList<string> warnings) => new()
+        {
+            Site = SiteId,
+            Success = false,
+            DryRun = dryRun,
+            Mode = mode,
+            Version = request.Version,
+            ArchiveSha256 = archive?.Sha256Hex,
+            ArchiveSizeBytes = archive?.SizeBytes,
+            WebUrl = addUrl,
+            Summary = summary,
+            Warnings = warnings
+        };
+
+        try
+        {
+            // One session per run, so every request of the run shares the pacing.
+            var (session, member) = await OpenSessionAsync(cookie, ct);
+            var name = Blank(request.FileDisplayName)
+                       ?? $"{await ReadModNameAsync(session, slug, ct)} {request.Version}";
+
+            // The form is loaded last: the upload and the post must use the hash of this page load.
+            var form = await LoadFormAsync(session, addUrl, FileFormName, ct);
+
+            var problems = new List<string>();
+            var summaryMax = form.TextLimits.TryGetValue("summary", out var summaryLimit) ? summaryLimit.Max : FileSummaryMaxLength;
+            var summary = Blank(request.FileDescription)
+                          ?? ModDbHtml.PlainText(request.ChangelogMarkdown ?? string.Empty, summaryMax);
+            var description = string.IsNullOrWhiteSpace(request.ChangelogMarkdown)
+                ? string.Empty
+                : ModDbHtml.FromMarkdown(request.ChangelogMarkdown);
+
+            var category = ResolveFileCategory(form, request.Category, problems);
+            CheckText(form, "name", name, FileNameMaxLength, problems,
+                "Set a shorter file_display_name.");
+            CheckText(form, "summary", summary, FileSummaryMaxLength, problems,
+                "It comes from the file description (the manifest summary), else from the changelog.");
+            var preview = CheckPreviewImage(request.PreviewImagePath, form, problems);
+            var uploadUrl = form.UploadUrl;
+            if (uploadUrl is null)
+            {
+                problems.Add("The add-file page has no upload URL, so the build cannot be sent. ModDB may have changed the page.");
+            }
+
+            if (archiveUrl is not null)
+            {
+                CheckArchiveUrl(archiveUrl, problems);
+            }
+            else if (CheckFile("archive", request.ArchivePath, FileLimit(form, "filedata"), problems))
+            {
+                if (new FileInfo(request.ArchivePath).Length > LocalUploadCeilingBytes)
+                {
+                    problems.Add("Files over 30 GB must be uploaded from a URL; pass archive_url.");
+                }
+            }
+
+            if (archiveUrl is null && File.Exists(request.ArchivePath))
+            {
+                archive = await _stager.InspectArchiveAsync(request.ArchivePath, ct);
+            }
+
+            ThrowIfProblems(problems);
+
+            var overrides = new List<KeyValuePair<string, string>>
+            {
+                new("name", name),
+                new("summary", summary),
+                new("description", description),
+                new("category", category!),
+                new("datechoose", "0")
+            };
+
+            var categoryText = form.Fields.First(f => f.Name == "category").Options.First(o => o.Value == category).Text;
+            var source = archiveUrl is null
+                ? $"Upload '{Path.GetFileName(request.ArchivePath)}' ({archive!.SizeBytes:N0} bytes) to {uploadUrl!.Host}."
+                : $"Ask {uploadUrl!.Host} to fetch {archiveUrl}, then wait until ModDB has the whole file.";
+            var steps = new List<string>
+            {
+                $"Signed in to ModDB as '{member}'; loaded the add-file form for '{slug}'.",
+                source,
+                $"Post the add-file form to {form.Action} with name '{name}', category {category} ({categoryText}), " +
+                $"a {summary.Length}-character summary, a {description.Length}-character HTML description, " +
+                $"preview image '{Path.GetFileName(preview)}', release now, and the form's current tags and links.",
+                "Read the result page and report the new file's address."
+            };
+
+            if (dryRun)
+            {
+                return new PublishReleaseResult
+                {
+                    Site = SiteId,
+                    Success = true,
+                    DryRun = true,
+                    Mode = mode,
+                    Version = request.Version,
+                    ArchiveSha256 = archive?.Sha256Hex,
+                    ArchiveSizeBytes = archive?.SizeBytes,
+                    WebUrl = addUrl,
+                    Summary = $"[DRY RUN] Signed in to ModDB as '{member}'. Every value fits the add-file form for '{slug}'. " +
+                              "Running with dry_run=false loads a fresh form, uploads the build and posts the form.",
+                    PlannedSteps = steps
+                };
+            }
+
+            var uploadedName = await UploadArchiveAsync(uploadUrl!, form, archiveUrl, request.ArchivePath, ct);
+            overrides.Add(new("filedataUp", uploadedName));
+
+            var outcome = await PostFormAsync(
+                session, form, WithOverrides(form.RoundTripValues(), overrides), [new ModDbFilePart("logo", preview!)], ct);
+
+            if (!outcome.Success)
+            {
+                return Failed(
+                    $"ModDB did not accept the add-file form: {string.Join(" ", outcome.Errors)} " +
+                    "Nothing was published. Run again to load a fresh form and upload again.",
+                    outcome.Errors) with { PlannedSteps = steps };
+            }
+
+            var fileSlug = SlugAfter(outcome.FinalUrl, "downloads");
+            var warnings = new List<string>();
+            if (outcome.AwaitingAuthorisation)
+            {
+                warnings.Add("ModDB shows the file as awaiting authorisation; it appears publicly once ModDB staff approve it.");
+            }
+
+            if (fileSlug is null)
+            {
+                warnings.Add($"ModDB accepted the form but the result page '{outcome.FinalUrl}' does not name the new file.");
+            }
+
+            return new PublishReleaseResult
+            {
+                Site = SiteId,
+                Success = true,
+                DryRun = false,
+                Mode = mode,
+                Version = request.Version,
+                ModFileId = fileSlug,
+                ArchiveSha256 = archive?.Sha256Hex,
+                ArchiveSizeBytes = archive?.SizeBytes,
+                WebUrl = outcome.FinalUrl.ToString(),
+                Summary = $"Published '{name}' to ModDB as '{member}': {outcome.FinalUrl}",
+                PlannedSteps = steps,
+                Warnings = warnings
+            };
+        }
+        catch (ModDbWriteException ex)
+        {
+            return Failed(ex.Message, ex.Problems);
+        }
+        catch (ModDbChallengeException ex)
+        {
+            return Failed(ex.Message, []);
+        }
+        catch (ModDbUploadException ex)
+        {
+            return Failed($"{ex.Message} Nothing was published.", []);
+        }
+    }
+
+    // ---- Shared steps for the form-based writes ----
+
+    /// <summary>Opens the session for one operation and confirms a member is signed in.</summary>
+    private async Task<(ModDbSession Session, string Member)> OpenSessionAsync(string cookie, CancellationToken ct)
+    {
+        var session = new ModDbSession(_http, _options, cookie);
+        var member = await session.GetSignedInMemberAsync(ct);
+        return member is null ? throw new ModDbWriteException(SessionExpiredMessage) : (session, member);
+    }
+
+    /// <summary>Reads the mod's display name from its page, through the operation's session.</summary>
+    private async Task<string> ReadModNameAsync(ModDbSession session, string slug, CancellationToken ct)
+    {
+        var url = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}";
+        EnsureRobotsAllowed(url);
+        var page = await session.GetAsync(url, ct);
+        if ((int)page.Status is < 200 or >= 300)
+        {
+            throw new ModDbWriteException($"ModDB returned HTTP {(int)page.Status} for '{url}'. Check modSlug under targets.moddb.");
+        }
+
+        return ModDbHtmlParser.ParseModPage(page.Html, slug, page.FinalUrl.ToString()).Name;
+    }
+
+    /// <summary>
+    /// GETs a form page and parses the named form. A page without the form means the session
+    /// has lapsed (ModDB answers 200 with a permission notice).
+    /// </summary>
+    private async Task<ModDbForm> LoadFormAsync(ModDbSession session, string url, string formName, CancellationToken ct)
+    {
+        EnsureRobotsAllowed(url);
+        var page = await session.GetAsync(url, ct);
+        if ((int)page.Status is < 200 or >= 300)
+        {
+            throw new ModDbWriteException($"ModDB returned HTTP {(int)page.Status} for '{page.FinalUrl}'.");
+        }
+
+        var form = ModDbForm.Parse(page.Html, page.FinalUrl, formName)
+                   ?? throw new ModDbWriteException(SessionExpiredMessage);
+
+        if (form.FormHash.Length == 0)
+        {
+            throw new ModDbWriteException($"The ModDB form on '{page.FinalUrl}' has no formhash. ModDB may have changed the page.");
+        }
+
+        var baseUri = new Uri(_options.BaseUrl);
+        if (!string.Equals(form.Action.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ModDbWriteException($"The ModDB form on '{page.FinalUrl}' posts to '{form.Action.Host}', not to {baseUri.Host}. Nothing was sent.");
+        }
+
+        return form;
+    }
+
+    /// <summary>Uploads the build from disk or from a URL to the form's upload URL; returns the name for filedataUp.</summary>
+    private async Task<string> UploadArchiveAsync(Uri uploadUrl, ModDbForm form, string? archiveUrl, string archivePath, CancellationToken ct)
+    {
+        var client = new ModDbUploadClient(_uploadHttp, _options);
+        if (archiveUrl is null)
+        {
+            return await client.UploadLocalAsync(uploadUrl, archivePath, form.FileLimits, ct);
+        }
+
+        // The upload client has no timeout of its own, so bound every request of the URL upload here.
+        using var timeout = new CancellationTokenSource(_options.UploadTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+        try
+        {
+            return await client.UploadFromUrlAsync(uploadUrl, archiveUrl, linked.Token);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new ModDbUploadException($"ModDB did not finish fetching the file within {_options.UploadTimeout}.");
+        }
+    }
+
+    /// <summary>Posts the values and files to the form's action through the session and reads the result page.</summary>
+    private static async Task<ModDbPostOutcome> PostFormAsync(
+        ModDbSession session,
+        ModDbForm form,
+        IEnumerable<KeyValuePair<string, string>> values,
+        IEnumerable<ModDbFilePart> files,
+        CancellationToken ct)
+    {
+        var action = form.Action.ToString();
+        EnsureRobotsAllowed(action);
+        using var content = BuildFormContent(values, files);
+        var page = await session.PostMultipartAsync(action, content, ct);
+        return ModDbForm.ParsePostResult(page, form.Name);
+    }
+
+    /// <summary>
+    /// Replaces values in a round-tripped field list. Each overridden name keeps the position of its first
+    /// occurrence and takes all the override's values (repeat a name for several); other occurrences are
+    /// dropped. Names the form does not have are appended.
+    /// </summary>
+    internal static IReadOnlyList<KeyValuePair<string, string>> WithOverrides(
+        IReadOnlyList<KeyValuePair<string, string>> roundTrip,
+        IReadOnlyList<KeyValuePair<string, string>> overrides)
+    {
+        var byName = overrides
+            .GroupBy(o => o.Key, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        var placed = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<KeyValuePair<string, string>>();
+
+        foreach (var pair in roundTrip)
+        {
+            if (!byName.TryGetValue(pair.Key, out var replacement))
+            {
+                result.Add(pair);
+            }
+            else if (placed.Add(pair.Key))
+            {
+                result.AddRange(replacement);
+            }
+        }
+
+        foreach (var (name, replacement) in byName)
+        {
+            if (placed.Add(name))
+            {
+                result.AddRange(replacement);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Builds the multipart body the way a browser does: quoted part names, no content type on plain fields.</summary>
+    internal static MultipartFormDataContent BuildFormContent(
+        IEnumerable<KeyValuePair<string, string>> values, IEnumerable<ModDbFilePart> files)
+    {
+        var content = new MultipartFormDataContent();
+        foreach (var (name, value) in values)
+        {
+            var part = new ByteArrayContent(Encoding.UTF8.GetBytes(value));
+            part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data") { Name = Quote(name) };
+            content.Add(part);
+        }
+
+        foreach (var file in files)
+        {
+            var part = new StreamContent(new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true));
+            part.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeFor(file.Path));
+            part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+            {
+                Name = Quote(file.FieldName),
+                FileName = Quote(AsciiFileName(Path.GetFileName(file.Path)))
+            };
+            content.Add(part);
+        }
+
+        return content;
+    }
+
+    /// <summary>Checks a text value against the form's counter limits and maxlength; adds a problem when it does not fit.</summary>
+    private static void CheckText(ModDbForm form, string field, string value, int fallbackMax, List<string> problems, string? hint = null)
+    {
+        var formField = form.Fields.FirstOrDefault(f => f.Name == field);
+        if (formField is null)
+        {
+            problems.Add($"The ModDB form has no '{field}' field. ModDB may have changed the page.");
+            return;
+        }
+
+        var (min, max) = form.TextLimits.TryGetValue(field, out var limit)
+            ? limit
+            : (formField.Required ? 1 : 0, formField.MaxLength ?? fallbackMax);
+        if (formField.MaxLength is { } maxLength)
+        {
+            max = Math.Min(max, maxLength);
+        }
+
+        var suffix = hint is null ? string.Empty : $" {hint}";
+        if (value.Trim().Length == 0 && (min > 0 || formField.Required))
+        {
+            problems.Add($"The {field} is empty; ModDB requires it.{suffix}");
+        }
+        else if (value.Length < min)
+        {
+            problems.Add($"The {field} is {value.Length} characters; ModDB needs {min} to {max}.{suffix}");
+        }
+        else if (value.Length > max)
+        {
+            problems.Add($"The {field} is {value.Length} characters; ModDB allows at most {max}.{suffix}");
+        }
+    }
+
+    /// <summary>Checks the preview image for the form's "logo" field; returns its full path when it is usable.</summary>
+    private static string? CheckPreviewImage(string? path, ModDbForm form, List<string> problems)
+    {
+        var given = Blank(path);
+        if (given is null)
+        {
+            problems.Add("ModDB needs a preview image here. Pass preview_image_path, or set previewImage under targets.moddb in the manifest.");
+            return null;
+        }
+
+        var full = Path.GetFullPath(given);
+        return CheckFile("preview image", full, FileLimit(form, "logo"), problems) ? full : null;
+    }
+
+    /// <summary>Checks that a local file exists and fits the form's size and extension limits for its field.</summary>
+    private static bool CheckFile(string label, string path, (long MaxKb, IReadOnlyList<string> Extensions)? limit, List<string> problems)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            problems.Add($"The {label} '{path}' does not exist.");
+            return false;
+        }
+
+        var ok = true;
+        if (limit is { } l)
+        {
+            if (l.MaxKb > 0 && info.Length > l.MaxKb * 1024)
+            {
+                problems.Add($"The {label} '{info.Name}' is {info.Length:N0} bytes; ModDB allows at most {l.MaxKb * 1024:N0} bytes.");
+                ok = false;
+            }
+
+            var ext = info.Extension.TrimStart('.');
+            if (l.Extensions.Count > 0
+                && !l.Extensions.Any(e => string.Equals(e.TrimStart('.'), ext, StringComparison.OrdinalIgnoreCase)))
+            {
+                problems.Add($"The {label} '{info.Name}' has a file type ModDB does not accept here. Allowed: {string.Join(", ", l.Extensions)}.");
+                ok = false;
+            }
+        }
+
+        return ok;
+    }
+
+    private static void CheckArchiveUrl(string archiveUrl, List<string> problems)
+    {
+        if (!Uri.TryCreate(archiveUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+        {
+            problems.Add($"archive_url '{archiveUrl}' is not an http or https link. ModDB needs a direct download link.");
+        }
+    }
+
+    private static (long MaxKb, IReadOnlyList<string> Extensions)? FileLimit(ModDbForm form, string field) =>
+        form.FileLimits.TryGetValue(field, out var limit) ? limit : null;
+
+    /// <summary>Maps a category name or number to one of the form's file category values.</summary>
+    private static string? ResolveFileCategory(ModDbForm form, string? requested, List<string> problems)
+    {
+        var options = form.Fields.FirstOrDefault(f => f.Name == "category")?.Options
+            .Where(o => o.Value.Length > 0)
+            .ToList() ?? [];
+        var wanted = Blank(requested) ?? "main";
+        var value = FileCategoryAliases.TryGetValue(wanted, out var mapped)
+            ? mapped
+            : wanted.All(char.IsAsciiDigit) ? wanted : null;
+
+        if (value is not null && options.Any(o => o.Value == value))
+        {
+            return value;
+        }
+
+        problems.Add(
+            $"Category '{wanted}' is not a ModDB file category on this form. Use main, patch, update, server, optional, " +
+            $"miscellaneous or one of the form's numbers: {string.Join(", ", options.Select(o => $"{o.Value} {o.Text}"))}.");
+        return null;
+    }
+
+    private static void ThrowIfProblems(List<string> problems)
+    {
+        if (problems.Count > 0)
+        {
+            throw new ModDbWriteException($"Nothing was sent to ModDB. {string.Join(" ", problems)}", problems);
+        }
+    }
+
+    /// <summary>The path segment after <paramref name="section"/> in a result URL, such as the file slug after "downloads".</summary>
+    internal static string? SlugAfter(Uri url, string section)
+    {
+        var segments = url.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var i = Array.FindIndex(segments, s => s.Equals(section, StringComparison.OrdinalIgnoreCase));
+        if (i < 0 || i + 1 >= segments.Length)
+        {
+            return null;
+        }
+
+        var slug = Uri.UnescapeDataString(segments[i + 1]);
+        return slug is "add" or "edit" ? null : slug;
+    }
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string Quote(string value) => $"\"{value.Replace("\"", "%22", StringComparison.Ordinal)}\"";
+
+    private static string AsciiFileName(string name)
+    {
+        var sb = new StringBuilder(name.Length);
+        foreach (var c in name)
+        {
+            sb.Append(c is >= ' ' and <= '~' and not '\\' ? c : '_');
+        }
+
+        return sb.ToString();
+    }
+
+    private static string MediaTypeFor(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        _ => "application/octet-stream"
+    };
+}

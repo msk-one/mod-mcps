@@ -1,0 +1,468 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using ModHostingMcp.Adapters.ModDb;
+using ModHostingMcp.Core.Models;
+using ModHostingMcp.Core.Services;
+using Xunit;
+
+namespace ModHostingMcp.Tests;
+
+public sealed class ModDbWriteTests : IDisposable
+{
+    private const string Base = "https://mock.moddb.test";
+    private const string Slug = "skyrim-overhaul";
+    private const string AddPath = "/mods/skyrim-overhaul/downloads/add";
+    private const string FilePath = "/mods/skyrim-overhaul/downloads/skyrim-overhaul-143";
+    private const string HashA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string HashB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private const string ExpiredMessage = "ModDB session expired or not signed in; sign in again and update MODDB_FREEMAN_COOKIE";
+
+    private const string Changelog = """
+        ## 1.4.3
+        - Fixed the weather presets resetting after a save is loaded
+        - Faster loading of the lighting tables on large cells
+        """;
+
+    private const string HomeSignedIn = """
+        <html><body><div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div></body></html>
+        """;
+
+    private const string HomeSignedOut = """
+        <html><body><div id="searchbox"><a href="/members/login">Sign in</a></div></body></html>
+        """;
+
+    private const string ModPage = """
+        <html><head><title>Skyrim Overhaul mod - ModDB</title><meta property="og:title" content="Skyrim Overhaul" /></head><body></body></html>
+        """;
+
+    private readonly string _dir = Directory.CreateTempSubdirectory("modmcp-moddb-write-").FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    private static string Fixture(string name) =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "ModDb", name));
+
+    private static string AddForm(string hash) =>
+        Fixture("downloads-add.html")
+            .Replace("test-mod", Slug, StringComparison.Ordinal)
+            .Replace("0123456789abcdef0123456789abcdef", hash, StringComparison.Ordinal);
+
+    private static HttpResponseMessage Html(string html, HttpStatusCode status = HttpStatusCode.OK) =>
+        new(status) { Content = new StringContent(html, Encoding.UTF8, "text/html") };
+
+    private static HttpResponseMessage Json(string json) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage Redirect(string location)
+    {
+        var r = new HttpResponseMessage(HttpStatusCode.Found);
+        r.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        return r;
+    }
+
+    private static ModDbOptions Opts() => new()
+    {
+        BaseUrl = Base,
+        MinRequestInterval = TimeSpan.Zero,
+        UploadPollInterval = TimeSpan.Zero
+    };
+
+    private static CredentialResolver Creds(string? cookie) =>
+        new(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = cookie });
+
+    private static ModDbAdapter Adapter(RecordingHttpHandler handler, string? cookie = "test-freeman-cookie") =>
+        new(new HttpClient(handler), new ReleaseStager(), Opts(), Creds(cookie), new HttpClient(handler));
+
+    private string Archive()
+    {
+        var path = Path.Combine(_dir, "skyrim-overhaul-1.4.3.zip");
+        File.WriteAllBytes(path, "fake-moddb-archive"u8.ToArray());
+        return path;
+    }
+
+    private string Preview()
+    {
+        var path = Path.Combine(_dir, "preview.png");
+        File.WriteAllBytes(path, [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]);
+        return path;
+    }
+
+    private PublishReleaseRequest Request(Action<PublishReleaseRequestBuilder>? tweak = null)
+    {
+        var b = new PublishReleaseRequestBuilder
+        {
+            ArchivePath = Archive(),
+            PreviewImagePath = Preview(),
+            ChangelogMarkdown = Changelog,
+            StagingOutputDir = Path.Combine(_dir, "staging")
+        };
+        tweak?.Invoke(b);
+        return new PublishReleaseRequest
+        {
+            Site = "moddb",
+            Target = new ModTarget { Site = "moddb", ModSlug = Slug },
+            Version = "1.4.3",
+            ArchivePath = b.ArchivePath,
+            ArchiveUrl = b.ArchiveUrl,
+            PreviewImagePath = b.PreviewImagePath,
+            FileDisplayName = b.FileDisplayName,
+            FileDescription = b.FileDescription,
+            Category = b.Category,
+            ChangelogMarkdown = b.ChangelogMarkdown,
+            StagingOutputDir = b.StagingOutputDir
+        };
+    }
+
+    private sealed class PublishReleaseRequestBuilder
+    {
+        public string ArchivePath { get; set; } = "";
+        public string? ArchiveUrl { get; set; }
+        public string? PreviewImagePath { get; set; }
+        public string? FileDisplayName { get; set; }
+        public string? FileDescription { get; set; }
+        public string Category { get; set; } = "main";
+        public string? ChangelogMarkdown { get; set; }
+        public string? StagingOutputDir { get; set; }
+    }
+
+    private sealed record Part(string Name, string? FileName, string? Value);
+
+    private static List<Part> Parts(HttpRequestMessage req)
+    {
+        var parts = new List<Part>();
+        if (req.Content is not MultipartFormDataContent multipart)
+        {
+            return parts;
+        }
+
+        foreach (var part in multipart)
+        {
+            var cd = part.Headers.ContentDisposition!;
+            var name = cd.Name!.Trim('"');
+            var fileName = cd.FileName?.Trim('"');
+            var value = fileName is null ? part.ReadAsStringAsync().GetAwaiter().GetResult() : null;
+            parts.Add(new Part(name, fileName, value));
+        }
+
+        return parts;
+    }
+
+    /// <summary>A fake ModDB: signed-in home, mod page, add form with the given hashes in turn, upload host and file page.</summary>
+    private sealed class FakeModDb
+    {
+        private readonly Queue<string> _hashes;
+        private readonly string _lastHash;
+        public Func<HttpRequestMessage, HttpResponseMessage>? FormPost { get; set; }
+        public string AddPage { get; set; } = "";
+        public string Home { get; set; } = HomeSignedIn;
+        public List<List<Part>> FormPosts { get; } = [];
+        public List<string?> FormPostBodies { get; } = [];
+        public List<string> UploadUrls { get; } = [];
+        public List<string?> UploadBodies { get; } = [];
+        public List<bool> UploadHadCookie { get; } = [];
+        public List<bool> FormPostHadCookie { get; } = [];
+        public RecordingHttpHandler Handler { get; }
+
+        public FakeModDb(params string[] hashes)
+        {
+            _hashes = new Queue<string>(hashes.Length == 0 ? [HashA] : hashes);
+            _lastHash = _hashes.Last();
+            Handler = new RecordingHttpHandler(Respond);
+        }
+
+        private HttpResponseMessage Respond(HttpRequestMessage req, string? body)
+        {
+            var url = req.RequestUri!;
+            if (url.Host == "upload.moddb.com")
+            {
+                if (req.Method == HttpMethod.Post)
+                {
+                    UploadUrls.Add(url.ToString());
+                    UploadBodies.Add(body);
+                    UploadHadCookie.Add(req.Headers.Contains("Cookie"));
+                    return body is not null && body.StartsWith("wget=t", StringComparison.Ordinal)
+                        ? Json("""{"success":true,"wget":{"name":"skyrim-overhaul-1.4.3.zip","size_bytes":"18","pid":"77","date":"1765400000","hash":"ffee"}}""")
+                        : Json("""{"success":true}""");
+                }
+
+                return Json("""{"done":1}""");
+            }
+
+            Assert.Equal("mock.moddb.test", url.Host);
+            switch (req.Method.Method, url.AbsolutePath)
+            {
+                case ("GET", "/"):
+                    return Html(Home);
+                case ("GET", "/mods/skyrim-overhaul"):
+                    return Html(ModPage);
+                case ("GET", AddPath):
+                    if (AddPage.Length > 0)
+                    {
+                        return Html(AddPage);
+                    }
+
+                    return Html(AddForm(_hashes.Count > 0 ? _hashes.Dequeue() : _lastHash));
+                case ("POST", AddPath):
+                    FormPosts.Add(Parts(req));
+                    FormPostBodies.Add(body);
+                    FormPostHadCookie.Add(req.Headers.Contains("Cookie"));
+                    return FormPost?.Invoke(req) ?? Redirect(FilePath);
+                case ("GET", FilePath):
+                    return Html(Fixture("post-success.html"));
+                default:
+                    throw new InvalidOperationException($"Unexpected request {req.Method} {url}");
+            }
+        }
+    }
+
+    private static string Value(List<Part> parts, string name) =>
+        Assert.Single(parts, p => p.Name == name).Value!;
+
+    [Fact]
+    public async Task Publish_DryRun_ReadsFormOnly_ReportsPlannedFields()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.True(res.DryRun);
+        Assert.Equal("dry_run", res.Mode);
+        Assert.Equal(
+            [
+                ("GET", $"{Base}/"),
+                ("GET", $"{Base}/mods/skyrim-overhaul"),
+                ("GET", $"{Base}{AddPath}")
+            ],
+            fake.Handler.Calls.Select(c => (c.Method.Method, c.Url)).ToList());
+
+        var steps = string.Join("\n", res.PlannedSteps);
+        Assert.Contains("upload.moddb.com", steps);
+        Assert.Contains("Skyrim Overhaul 1.4.3", steps);
+        Assert.Contains("category 2", steps);
+        Assert.Null(res.StagedKit);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_SummaryTooShort_Fails()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.FileDescription = "Too short."), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("summary", res.Summary);
+        Assert.Contains("50", res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_MissingPreviewImage_FailsNamingBothSources()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.PreviewImagePath = "  "), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("preview_image_path", res.Summary);
+        Assert.Contains("previewImage", res.Summary);
+        Assert.Contains("targets.moddb", res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_UnknownCategory_ListsFormOptions()
+    {
+        var fake = new FakeModDb();
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.Category = "soundtrack"), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("soundtrack", res.Summary);
+        Assert.Contains("2 Full Version", res.Summary);
+        Assert.Contains("24 Other", res.Summary);
+    }
+
+    [Fact]
+    public async Task Publish_Live_LocalFile_UploadsThenPostsForm()
+    {
+        var fake = new FakeModDb(HashA);
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.False(res.DryRun);
+        Assert.Equal("live_web", res.Mode);
+        Assert.Equal("skyrim-overhaul-143", res.ModFileId);
+        Assert.Equal($"{Base}{FilePath}", res.WebUrl);
+
+        var order = fake.Handler.Calls
+            .Where(c => c.Url.Contains("/downloads/", StringComparison.Ordinal))
+            .Select(c => (c.Method.Method, c.Url))
+            .ToList();
+        Assert.Equal(
+            [
+                ("GET", $"{Base}{AddPath}"),
+                ("POST", $"https://upload.moddb.com/downloads/ajax/upload/{HashA}"),
+                ("POST", $"{Base}{AddPath}"),
+                ("GET", $"{Base}{FilePath}")
+            ],
+            order);
+
+        Assert.Equal([false], fake.UploadHadCookie);
+        Assert.Equal([true], fake.FormPostHadCookie);
+
+        var parts = Assert.Single(fake.FormPosts);
+        Assert.DoesNotContain(parts, p => p.Name == "filedata");
+        Assert.Equal("skyrim-overhaul-1.4.3.zip", Value(parts, "filedataUp"));
+        Assert.Equal(HashA, Value(parts, "formhash"));
+        var logo = Assert.Single(parts, p => p.Name == "logo");
+        Assert.Equal("preview.png", logo.FileName);
+        Assert.Equal("Skyrim Overhaul 1.4.3", Value(parts, "name"));
+        Assert.Equal("2", Value(parts, "category"));
+        Assert.Equal("0", Value(parts, "datechoose"));
+        Assert.Equal("0", Value(parts, "legacy"));
+        Assert.Equal("1", Value(parts, "platformstemp"));
+        Assert.Equal("Submit", Value(parts, "downloads"));
+        Assert.Equal(
+            ModDbHtml.PlainText(Changelog, 1000),
+            Value(parts, "summary"));
+        Assert.Equal(ModDbHtml.FromMarkdown(Changelog), Value(parts, "description"));
+        Assert.Equal(["Some Mod (Some Game)|mods100"], parts.Where(p => p.Name == "links[]").Select(p => p.Value).ToList());
+
+        // Part headers look like a browser's: quoted names, plain filename, no filename*.
+        var raw = Assert.Single(fake.FormPostBodies)!;
+        Assert.Contains("Content-Disposition: form-data; name=\"links[]\"", raw);
+        Assert.Contains("Content-Disposition: form-data; name=\"logo\"; filename=\"preview.png\"", raw);
+        Assert.DoesNotContain("filename*", raw);
+    }
+
+    [Fact]
+    public async Task Publish_Live_ArchiveUrl_UsesWget()
+    {
+        var fake = new FakeModDb(HashA);
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(
+            Request(b =>
+            {
+                b.ArchivePath = Path.Combine(_dir, "not-built-here.zip");
+                b.ArchiveUrl = "https://cdn.example.test/builds/skyrim-overhaul-1.4.3.zip";
+            }),
+            dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Equal("live_web", res.Mode);
+        var body = Assert.Single(fake.UploadBodies);
+        Assert.StartsWith("wget=t&filedataWget=", body);
+        Assert.Contains("cdn.example.test", body);
+        Assert.Contains(fake.Handler.Calls, c => c.Url.Contains("/html/scripts/uploadprogress.php", StringComparison.Ordinal));
+        var parts = Assert.Single(fake.FormPosts);
+        Assert.Equal("skyrim-overhaul-1.4.3.zip", Value(parts, "filedataUp"));
+        Assert.DoesNotContain(parts, p => p.Name == "filedata");
+    }
+
+    [Fact]
+    public async Task Publish_Live_FormErrors_AreReturnedVerbatim()
+    {
+        var fake = new FakeModDb(HashA) { FormPost = _ => Html(Fixture("post-error.html")) };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal("live_web", res.Mode);
+        Assert.Contains("Name is required", res.Warnings);
+        Assert.Contains("Summary is too short", res.Warnings);
+        Assert.Contains("Name is required", res.Summary);
+        Assert.Null(res.ModFileId);
+    }
+
+    [Fact]
+    public async Task Publish_Live_RetryFetchesFreshFormHash()
+    {
+        var posts = 0;
+        var fake = new FakeModDb(HashA, HashB);
+        fake.FormPost = _ => ++posts == 1 ? Html(Fixture("post-error.html")) : Redirect(FilePath);
+        var adapter = Adapter(fake.Handler);
+
+        var first = await adapter.PublishReleaseAsync(Request(), dryRun: false);
+        var second = await adapter.PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(first.Success);
+        Assert.True(second.Success, second.Summary);
+        Assert.Equal(2, fake.Handler.Calls.Count(c => c.Method == HttpMethod.Get && c.Url == $"{Base}{AddPath}"));
+        Assert.Equal(
+            [
+                $"https://upload.moddb.com/downloads/ajax/upload/{HashA}",
+                $"https://upload.moddb.com/downloads/ajax/upload/{HashB}"
+            ],
+            fake.UploadUrls);
+        Assert.Equal([HashA, HashB], fake.FormPosts.Select(p => Value(p, "formhash")).ToList());
+    }
+
+    [Fact]
+    public async Task Publish_ExpiredCookie_StopsBeforeUpload()
+    {
+        var fake = new FakeModDb { AddPage = Fixture("downloads-add-guest.html") };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal(ExpiredMessage, res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+        Assert.Empty(fake.UploadUrls);
+    }
+
+    [Fact]
+    public async Task Publish_SignedOutHome_StopsWithSameMessage()
+    {
+        var fake = new FakeModDb { Home = HomeSignedOut };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Equal(ExpiredMessage, res.Summary);
+        Assert.Equal([("GET", $"{Base}/")], fake.Handler.Calls.Select(c => (c.Method.Method, c.Url)).ToList());
+    }
+
+    [Fact]
+    public async Task Publish_NoCookie_KeepsStagedKit()
+    {
+        var handler = new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP expected without a cookie"));
+        var res = await Adapter(handler, cookie: null).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.True(res.Success);
+        Assert.Equal("staged_kit", res.Mode);
+        Assert.NotNull(res.StagedKit);
+        Assert.Contains(res.Warnings, w => w.Contains("MODDB_FREEMAN_COOKIE", StringComparison.Ordinal));
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task PrepareReleaseKit_WithCookie_StillOnlyStages()
+    {
+        var handler = new RecordingHttpHandler(_ => throw new InvalidOperationException("prepare_release_kit must not touch ModDB"));
+        var res = await Adapter(handler).ExecuteActionAsync(
+            "prepare_release_kit",
+            JsonSerializer.SerializeToElement(new
+            {
+                mod_slug = Slug,
+                version = "1.4.3",
+                archive_path = Archive(),
+                output_dir = Path.Combine(_dir, "staging")
+            }),
+            dryRun: false);
+
+        Assert.True(res.Success);
+        Assert.Empty(handler.Calls);
+        Assert.Contains("staged_kit", res.Data!.Value.GetRawText());
+    }
+
+    [Fact]
+    public void Capabilities_DescribeFormBasedWrites()
+    {
+        var caps = Adapter(new RecordingHttpHandler(_ => throw new InvalidOperationException())).Capabilities;
+
+        Assert.True(caps.CanUploadNewFile);
+        Assert.True(caps.CanPushFileVersion);
+        Assert.True(caps.CanUpdateChangelog);
+        Assert.True(caps.CanEditModMetadata);
+        Assert.Equal("ModDB session cookie (freeman)", caps.AuthType);
+        Assert.Equal("MODDB_FREEMAN_COOKIE", caps.AuthEnvVar);
+        Assert.Equal("html", caps.MarkupFormat);
+    }
+}

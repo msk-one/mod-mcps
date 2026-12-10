@@ -370,7 +370,7 @@ public sealed class ModHostingTools
             if (adapter.Capabilities.CanPushFileVersion || adapter.Capabilities.CanUploadNewFile)
             {
                 mode = "live_api";
-                if (string.IsNullOrWhiteSpace(cfg.ModId) && string.IsNullOrWhiteSpace(cfg.FileId))
+                if (string.IsNullOrWhiteSpace(cfg.ModId) && string.IsNullOrWhiteSpace(cfg.ModSlug) && string.IsNullOrWhiteSpace(cfg.FileId))
                 {
                     action = "create_mod_page_first";
                     notes.Add("Missing modId/fileId in manifest; run create_mod to generate the initial page creation kit.");

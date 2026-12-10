@@ -46,7 +46,12 @@ public static class ServerBootstrap
                 : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) },
             sp.GetRequiredService<ReleaseStager>(),
             modDbOptions,
-            sp.GetRequiredService<ICredentialResolver>()));
+            sp.GetRequiredService<ICredentialResolver>(),
+            // Uploads to ModDB's upload host can run for hours on multi-GB builds; ModDbOptions.UploadTimeout
+            // bounds them instead of the client. This client never carries the session cookie.
+            httpHandler is not null
+                ? new HttpClient(httpHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan }
+                : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan }));
 
         services.AddSingleton(sp => new SiteAdapterRegistry(
             sp.GetServices<IModSiteAdapter>(),
