@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
+    <PackageReference Include="Markdig" Version="1.6.0" />
     <ProjectReference Include="../ModHostingMcp.Core/ModHostingMcp.Core.csproj" />
   </ItemGroup>
 </Project>
