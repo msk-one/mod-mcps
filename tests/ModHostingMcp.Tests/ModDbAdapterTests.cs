@@ -87,6 +87,37 @@ public sealed class ModDbAdapterTests
     }
 
     [Fact]
+    public async Task GetMod_FollowsRedirectToCanonicalUrl_WithoutCookie()
+    {
+        var cookies = new List<bool>();
+        var handler = new RecordingHttpHandler(req =>
+        {
+            cookies.Add(req.Headers.Contains("Cookie"));
+            if (req.RequestUri!.AbsolutePath == "/mods/skyrim-overhaul-old")
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+                redirect.Headers.Location = new Uri("/mods/skyrim-overhaul", UriKind.Relative);
+                return redirect;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(SampleModDbHtml, Encoding.UTF8, "text/html")
+            };
+        });
+        var adapter = new ModDbAdapter(
+            new HttpClient(handler),
+            new ReleaseStager(),
+            new ModDbOptions { BaseUrl = "https://mock.moddb.test" },
+            new CredentialResolver(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = null }));
+
+        var mod = await adapter.GetModAsync(new ModTarget { Site = "moddb", ModSlug = "skyrim-overhaul-old" });
+
+        Assert.Equal("Skyrim Overhaul", mod.Name);
+        Assert.Equal(2, handler.Calls.Count);
+        Assert.DoesNotContain(true, cookies);
+    }
+
+    [Fact]
     public async Task GetMod_DetectsAntiBotChallenge_AndRefusesBypass()
     {
         var handler = new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)

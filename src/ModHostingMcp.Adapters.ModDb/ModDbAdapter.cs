@@ -466,23 +466,19 @@ public sealed class ModDbAdapter : IModSiteAdapter
 
     private async Task<string> FetchTextAsync(string url, string acceptHeader, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.Add("Accept", acceptHeader);
-        req.Headers.UserAgent.ParseAdd(_options.UserAgent);
+        var (finalUrl, status, body) = await ModDbRedirects.SendAsync(
+            _http, HttpMethod.Get, new Uri(url), null, acceptHeader, _options.UserAgent, (_, _, _) => Task.CompletedTask, ct);
 
-        using var resp = await _http.SendAsync(req, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-
-        if (ModDbHtmlParser.LooksLikeAntiBotChallenge(resp.StatusCode, body))
+        if (ModDbHtmlParser.LooksLikeAntiBotChallenge(status, body))
         {
             throw new InvalidOperationException(
-                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)resp.StatusCode}) for '{url}'. " +
+                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)status}) for '{finalUrl}'. " +
                 "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
         }
 
-        if (!resp.IsSuccessStatusCode)
+        if ((int)status is < 200 or >= 300)
         {
-            throw new HttpRequestException($"ModDB request to '{url}' failed with HTTP {(int)resp.StatusCode}.");
+            throw new HttpRequestException($"ModDB request to '{url}' failed with HTTP {(int)status}.");
         }
 
         return body;
