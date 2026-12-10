@@ -5,14 +5,18 @@ using HtmlAgilityPack;
 
 namespace ModHostingMcp.Adapters.ModDb;
 
-/// <param name="Kind">One of hidden, text, textarea, select, multiselect, checkbox, file, submit.</param>
+/// <param name="Kind">One of hidden, text, textarea, select, multiselect, checkbox, radio, file, submit.</param>
 public sealed record ModDbFormField(
     string Name,
     string Kind,
     IReadOnlyList<string> Values,
     IReadOnlyList<(string Value, string Text)> Options,
     int? MaxLength,
-    bool Required);
+    bool Required)
+{
+    /// <summary>A disabled control, or one inside a disabled fieldset. A browser does not send it.</summary>
+    public bool Disabled { get; init; }
+}
 
 /// <param name="Refused">True only when ModDB answered 2xx with the same form again and its error tooltip, so it
 /// rejected the post and created nothing. False with <c>Success</c> false means the result was not recognized
@@ -75,40 +79,49 @@ public sealed partial record ModDbForm(
 
             var required = node.Attributes.Contains("required");
             var maxLength = int.TryParse(node.GetAttributeValue("maxlength", ""), out var ml) ? ml : (int?)null;
+            ModDbFormField? field;
             switch (node.Name)
             {
                 case "textarea":
-                    fields.Add(new ModDbFormField(name, "textarea", [TextareaValue(node)], [], maxLength, required));
+                    field = new ModDbFormField(name, "textarea", [TextareaValue(node)], [], maxLength, required);
                     break;
                 case "select":
-                    fields.Add(ReadSelect(node, name, required));
+                    field = ReadSelect(node, name, required);
                     break;
                 default:
                     var type = node.GetAttributeValue("type", "text").ToLowerInvariant();
                     var value = HtmlEntity.DeEntitize(node.GetAttributeValue("value", ""));
                     switch (type)
                     {
-                        case "checkbox":
+                        case "checkbox" or "radio":
+                            // A browser sends "on" for a checked box or radio button that has no value attribute.
+                            var sent = node.Attributes.Contains("value") ? value : "on";
                             var isChecked = node.Attributes.Contains("checked");
-                            fields.Add(new ModDbFormField(name, "checkbox", isChecked ? [value] : [], [(value, value)], maxLength, required));
+                            field = new ModDbFormField(name, type, isChecked ? [sent] : [], [(sent, sent)], maxLength, required);
                             break;
                         case "file":
-                            fields.Add(new ModDbFormField(name, "file", [], [], null, required));
+                            field = new ModDbFormField(name, "file", [], [], null, required);
                             break;
                         case "submit":
-                            fields.Add(new ModDbFormField(name, "submit", [value], [], null, false));
+                            field = new ModDbFormField(name, "submit", [value], [], null, false);
                             break;
                         case "hidden":
-                            fields.Add(new ModDbFormField(name, "hidden", [value], [], maxLength, required));
+                            field = new ModDbFormField(name, "hidden", [value], [], maxLength, required);
                             break;
                         case "button" or "image" or "reset":
+                            field = null;
                             break;
                         default:
-                            fields.Add(new ModDbFormField(name, "text", [value], [], maxLength, required));
+                            field = new ModDbFormField(name, "text", [value], [], maxLength, required);
                             break;
                     }
 
                     break;
+            }
+
+            if (field is not null)
+            {
+                fields.Add(field with { Disabled = IsDisabled(node) });
             }
         }
 
@@ -167,15 +180,32 @@ public sealed partial record ModDbForm(
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", lines)))).ToLowerInvariant();
     }
 
-    /// <summary>Current values in document order, one pair per selected option, without files or unchecked boxes.</summary>
+    /// <summary>The submit button this flow presses: the form name without "form", such as "mods" for modsform.</summary>
+    public string SubmitName => Name.EndsWith("form", StringComparison.Ordinal) ? Name[..^4] : Name;
+
+    /// <summary>
+    /// Current values in document order, as a browser sends them when this form's own submit button is pressed:
+    /// one pair per selected option, without files, unchecked boxes, disabled controls or other submit buttons.
+    /// </summary>
     public IReadOnlyList<KeyValuePair<string, string>> RoundTripValues()
     {
         var pairs = new List<KeyValuePair<string, string>>();
+        var submitted = false;
         foreach (var field in Fields)
         {
-            if (field.Kind == "file")
+            if (field.Kind == "file" || field.Disabled)
             {
                 continue;
+            }
+
+            if (field.Kind == "submit")
+            {
+                if (field.Name != SubmitName || submitted)
+                {
+                    continue;
+                }
+
+                submitted = true;
             }
 
             foreach (var value in field.Values)
@@ -241,6 +271,11 @@ public sealed partial record ModDbForm(
     private static string Clean(HtmlNode node) =>
         Regex.Replace(HtmlEntity.DeEntitize(node.InnerText), @"\s+", " ").Trim();
 
+    /// <summary>True for a disabled control or one inside a disabled fieldset, which a browser leaves out of the post.</summary>
+    private static bool IsDisabled(HtmlNode node) =>
+        node.Attributes.Contains("disabled")
+        || node.Ancestors("fieldset").Any(f => f.Attributes.Contains("disabled"));
+
     private static string? FieldName(string id, string prefix) =>
         id.Length > prefix.Length && id.StartsWith(prefix, StringComparison.Ordinal) ? id[prefix.Length..] : null;
 
@@ -254,31 +289,40 @@ public sealed partial record ModDbForm(
     {
         var multiple = node.Attributes.Contains("multiple");
         var options = new List<(string Value, string Text)>();
-        var selected = new List<string>();
+        var selected = new List<(string Value, bool Disabled)>();
+        string? firstEnabled = null;
         foreach (var option in node.SelectNodes(".//option") ?? Enumerable.Empty<HtmlNode>())
         {
             var text = Clean(option);
             var value = option.Attributes.Contains("value") ? HtmlEntity.DeEntitize(option.GetAttributeValue("value", "")) : text;
+            var disabled = option.Attributes.Contains("disabled");
             options.Add((value, text));
+            if (!disabled)
+            {
+                firstEnabled ??= value;
+            }
+
             if (option.Attributes.Contains("selected"))
             {
-                selected.Add(value);
+                selected.Add((value, disabled));
             }
         }
 
-        // A browser submits the last selected option of a single select, or the first option when none is.
+        // A browser selects the last selected option of a single select, or the first enabled option when none
+        // is. It never sends a disabled option, even a selected one.
         if (!multiple)
         {
             if (selected.Count > 1)
             {
                 selected = [selected[^1]];
             }
-            else if (selected.Count == 0 && options.Count > 0)
+            else if (selected.Count == 0 && firstEnabled is not null)
             {
-                selected.Add(options[0].Value);
+                selected.Add((firstEnabled, false));
             }
         }
 
-        return new ModDbFormField(name, multiple ? "multiselect" : "select", selected, options, null, required);
+        return new ModDbFormField(
+            name, multiple ? "multiselect" : "select", [.. selected.Where(o => !o.Disabled).Select(o => o.Value)], options, null, required);
     }
 }

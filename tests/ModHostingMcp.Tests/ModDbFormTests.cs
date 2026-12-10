@@ -222,4 +222,55 @@ public sealed class ModDbFormTests
         // The error page of another form is not this form coming back.
         Assert.False(ModDbForm.ParsePostResult(Page(Fixture("post-error.html")), formName).Refused);
     }
+
+    [Fact]
+    public void RoundTrip_CheckboxWithoutValue_PostsOn()
+    {
+        var html = Fixture("mods-edit.html")
+            .Replace("name=\"admin[articles]\" value=\"1\" checked", "name=\"admin[articles]\" checked", StringComparison.Ordinal)
+            .Replace("name=\"admin[downloads]\" value=\"1\" checked", "name=\"admin[downloads]\" value=\"\" checked", StringComparison.Ordinal);
+        var values = ModDbForm.Parse(html, PageUrl, "modsform")!.RoundTripValues();
+
+        Assert.Equal("on", Assert.Single(values, p => p.Key == "admin[articles]").Value);
+        // An explicit empty value is sent as it is.
+        Assert.Equal("", Assert.Single(values, p => p.Key == "admin[downloads]").Value);
+    }
+
+    [Fact]
+    public void RoundTrip_SkipsDisabledAndOtherSubmits()
+    {
+        var html = Fixture("mods-edit.html")
+            .Replace("<input type=\"submit\" name=\"mods\" value=\"Submit\">",
+                "<input type=\"submit\" name=\"delete\" value=\"Delete\"><input type=\"submit\" name=\"mods\" value=\"Submit\"><input type=\"submit\" name=\"preview\" value=\"Preview\">",
+                StringComparison.Ordinal)
+            .Replace("name=\"nameid\" maxlength=\"80\"", "name=\"nameid\" disabled maxlength=\"80\"", StringComparison.Ordinal)
+            .Replace("name=\"admin[downloads]\" value=\"1\" checked", "name=\"admin[downloads]\" value=\"1\" checked disabled", StringComparison.Ordinal)
+            .Replace("<select name=\"genre\">", "<fieldset disabled><select name=\"genre\">", StringComparison.Ordinal)
+            .Replace("<select name=\"theme\">", "</fieldset><select name=\"theme\">", StringComparison.Ordinal)
+            .Replace("<option value=\"7\" selected>Oblivion Remastered</option>", "<option value=\"7\" selected disabled>Oblivion Remastered</option>", StringComparison.Ordinal);
+        var form = ModDbForm.Parse(html, PageUrl, "modsform")!;
+        var values = form.RoundTripValues();
+
+        Assert.Equal(["mods"], values.Where(p => form.Fields.Any(f => f.Name == p.Key && f.Kind == "submit")).Select(p => p.Key).ToArray());
+        Assert.DoesNotContain(values, p => p.Key is "nameid" or "admin[downloads]" or "genre");
+        // A browser keeps a selected option selected even when it is disabled, and then sends nothing for the select.
+        Assert.DoesNotContain(values, p => p.Key == "game");
+
+        // Disabled controls stay in the parsed fields, so a check for expected fields still finds them.
+        Assert.True(form.Fields.Single(f => f.Name == "nameid").Disabled);
+        Assert.True(form.Fields.Single(f => f.Name == "genre").Disabled);
+        Assert.False(form.Fields.Single(f => f.Name == "theme").Disabled);
+    }
+
+    [Fact]
+    public void RoundTrip_RadioPostsOnlyTheCheckedOne()
+    {
+        var html = Fixture("mods-edit.html").Replace(
+            "<input type=\"text\" name=\"tbd\" value=\"\">",
+            "<input type=\"radio\" name=\"tbd\" value=\"0\"><input type=\"radio\" name=\"tbd\" value=\"1\" checked>",
+            StringComparison.Ordinal);
+        var values = ModDbForm.Parse(html, PageUrl, "modsform")!.RoundTripValues();
+
+        Assert.Equal(["1"], values.Where(p => p.Key == "tbd").Select(p => p.Value).ToArray());
+    }
 }

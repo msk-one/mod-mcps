@@ -925,6 +925,60 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Contains("Updated", res.Summary);
     }
 
+    [Theory]
+    [InlineData("<input type=\"text\" name=\"developer\" value=\"\">", "developer")]
+    [InlineData("<input type=\"checkbox\" name=\"admin[media]\" value=\"1\">", "admin[media]")]
+    [InlineData("<input type=\"submit\" name=\"mods\" value=\"Submit\">", "mods")]
+    public async Task UpdatePage_Live_RefusesWhenExpectedFieldMissing(string control, string name)
+    {
+        var fake = new FakeEdit { EditPage = EditForm(HashA, h => h.Replace(control, "", StringComparison.Ordinal)) };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains(name, res.Summary);
+        Assert.Contains("Nothing was sent", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_MisNestedMarkup_RefusesInsteadOfDroppingFields()
+    {
+        // A closing tag that ends the form early in the parser leaves the later controls outside it.
+        var fake = new FakeEdit
+        {
+            EditPage = EditForm(HashA, h => h
+                .Replace("<form name=\"modsform\"", "<div class=\"box\"><form name=\"modsform\"", StringComparison.Ordinal)
+                .Replace("<input type=\"text\" name=\"tags\"", "</div><input type=\"text\" name=\"tags\"", StringComparison.Ordinal))
+        };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("tags", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_ListsTheRoundTripFieldNames()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, summary = NewSummary }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var names = res.Data!.Value.GetProperty("round_trip_fields").EnumerateArray().Select(e => e.GetString()).ToList();
+        Assert.Equal(
+            [
+                "formhash", "tbd", "year", "month", "day", "genre", "theme", "players", "game", "gamenamer", "developer",
+                "developernamer", "homepage", "tags", "nameid", "name", "summary", "description", "links[]", "links[]",
+                "admin[articles]", "admin[downloads]", "mods"
+            ],
+            names);
+        Assert.DoesNotContain(res.Data!.Value.GetRawText(), "multiplayer, rpg");
+    }
+
     [Fact]
     public async Task UpdatePage_Live_FormErrors_SayNothingChanged()
     {

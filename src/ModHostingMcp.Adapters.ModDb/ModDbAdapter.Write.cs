@@ -344,6 +344,18 @@ public sealed partial class ModDbAdapter
     // ---- Update the mod page ----
 
     private const string ModFormName = "modsform";
+
+    /// <summary>
+    /// Every named control the edit form has on the live site, files aside. The post sends all of them back, so a
+    /// control the parser did not find (a changed page, or markup that ends the form early) would be posted empty
+    /// and wipe that field on the public page. Unchecked boxes are left out of the post but are still parsed.
+    /// </summary>
+    private static readonly string[] ModFormExpectedFields =
+    [
+        "formhash", "tbd", "year", "month", "day", "genre", "theme", "players", "game", "gamenamer", "developer",
+        "developernamer", "homepage", "tags", "nameid", "name", "summary", "description",
+        "admin[articles]", "admin[media]", "admin[downloads]", "mods"
+    ];
     private const int ModSummaryMaxLength = 1000;
     private const int ChangePreviewLength = 400;
 
@@ -391,6 +403,16 @@ public sealed partial class ModDbAdapter
         {
             var (session, member) = await OpenSessionAsync(cookie, ct);
             var form = await LoadFormAsync(session, editUrl, ModFormName, $"edit {slug}", ct);
+            var missing = ModFormExpectedFields.Where(name => form.Fields.All(f => f.Name != name)).ToList();
+            if (missing.Count > 0)
+            {
+                throw new ModDbWriteException(
+                    $"Nothing was sent to ModDB. The edit form for '{slug}' is missing fields that the update must send back unchanged: " +
+                    $"{string.Join(", ", missing)}. ModDB may have changed the page, or its markup could not be read in full; " +
+                    "posting without them would clear those fields on the public page.",
+                    missing);
+            }
+
             var fingerprint = form.Fingerprint();
 
             if (!dryRun && !string.Equals(fingerprint, expected, StringComparison.Ordinal))
@@ -455,7 +477,16 @@ public sealed partial class ModDbAdapter
 
             var modName = current("name");
             var fields = string.Join(" and ", overrides.Select(o => o.Key));
-            var data = new { mod_slug = slug, web_url = pageUrl, form_sha256 = fingerprint, changes };
+            var posted = WithOverrides(form.RoundTripValues(), overrides);
+            // Names only, in post order, to compare with the browser's [...new FormData(document.forms.modsform).keys()].
+            var data = new
+            {
+                mod_slug = slug,
+                web_url = pageUrl,
+                form_sha256 = fingerprint,
+                changes,
+                round_trip_fields = posted.Select(p => p.Key).ToList()
+            };
 
             if (dryRun)
             {
@@ -487,7 +518,7 @@ public sealed partial class ModDbAdapter
             }
 
             // The edit form's image inputs are sent as nothing, so the existing images stay.
-            var outcome = await PostFormAsync(session, form, WithOverrides(form.RoundTripValues(), overrides), [], ct);
+            var outcome = await PostFormAsync(session, form, posted, [], ct);
             var reading = ReadPost(outcome, new PostWording(
                 Form: "edit form",
                 NothingDone: "Nothing was changed.",
