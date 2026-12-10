@@ -36,6 +36,21 @@ public sealed class ModDbWriteTests : IDisposable
         <html><head><title>Skyrim Overhaul mod - ModDB</title><meta property="og:title" content="Skyrim Overhaul" /></head><body><div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div></body></html>
         """;
 
+    private const string ChallengePage = "<html><title>Just a moment...</title><div class='cf-challenge'></div></html>";
+
+    private static HttpResponseMessage Challenge() => Html(ChallengePage, HttpStatusCode.Forbidden);
+
+    /// <summary>Asserts a result tells the user to check the given page first and does not suggest posting again by another route.</summary>
+    private static void AssertAsksToCheck(string summary, string checkUrl)
+    {
+        Assert.Contains(checkUrl, summary);
+        Assert.Contains("may or may not", summary);
+        Assert.Contains("before running again", summary);
+        Assert.DoesNotContain("Staging Kit", summary);
+        Assert.DoesNotContain("via your browser", summary);
+        Assert.DoesNotContain("Nothing was", summary);
+    }
+
     private readonly string _dir = Directory.CreateTempSubdirectory("modmcp-moddb-write-").FullName;
 
     public void Dispose()
@@ -158,6 +173,7 @@ public sealed class ModDbWriteTests : IDisposable
         private readonly string _lastHash;
         public Func<HttpRequestMessage, HttpResponseMessage>? FormPost { get; set; }
         public Func<HttpResponseMessage>? Upload { get; set; }
+        public Func<HttpResponseMessage>? FilePage { get; set; }
         public string AddPage { get; set; } = "";
         public string Home { get; set; } = HomeSignedIn;
         public List<List<Part>> FormPosts { get; } = [];
@@ -218,7 +234,7 @@ public sealed class ModDbWriteTests : IDisposable
                     FormPostHadCookie.Add(req.Headers.Contains("Cookie"));
                     return FormPost?.Invoke(req) ?? Redirect(FilePath);
                 case ("GET", FilePath):
-                    return Html(Fixture("post-success.html"));
+                    return FilePage?.Invoke() ?? Html(Fixture("post-success.html"));
                 default:
                     throw new InvalidOperationException($"Unexpected request {req.Method} {url}");
             }
@@ -491,6 +507,100 @@ public sealed class ModDbWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task Publish_Live_ChallengeAfterPost_AsksToCheckBeforeRetrying()
+    {
+        // ModDB accepted the post (302 to the new file) and the next GET was challenged.
+        var fake = new FakeModDb(HashA) { FilePage = Challenge };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Single(fake.FormPosts);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/skyrim-overhaul/downloads");
+        Assert.Equal($"{Base}/mods/skyrim-overhaul/downloads", res.WebUrl);
+    }
+
+    [Fact]
+    public async Task Publish_Live_NetworkErrorDuringPost_AsksToCheckBeforeRetrying()
+    {
+        var fake = new FakeModDb(HashA) { FormPost = _ => throw new HttpRequestException("Connection reset by peer") };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/skyrim-overhaul/downloads");
+        Assert.Contains("Connection reset by peer", res.Summary);
+    }
+
+    [Fact]
+    public async Task Publish_Live_TimeoutDuringPost_AsksToCheckBeforeRetrying()
+    {
+        var fake = new FakeModDb(HashA) { FormPost = _ => throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout") };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/skyrim-overhaul/downloads");
+    }
+
+    [Theory]
+    [InlineData(307)]
+    [InlineData(308)]
+    public async Task Publish_Live_RedirectThatWouldResendTheForm_AsksToCheckBeforeRetrying(int status)
+    {
+        var fake = new FakeModDb(HashA)
+        {
+            FormPost = _ =>
+            {
+                var r = new HttpResponseMessage((HttpStatusCode)status);
+                r.Headers.Location = new Uri($"{Base}{AddPath}");
+                return r;
+            }
+        };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Single(fake.FormPosts);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/skyrim-overhaul/downloads");
+    }
+
+    [Fact]
+    public async Task Publish_Live_TooManyRedirectsAfterPost_AsksToCheckBeforeRetrying()
+    {
+        // The post is accepted, then the new file page keeps redirecting to itself.
+        var fake = new FakeModDb(HashA) { FormPost = _ => Redirect(FilePath), FilePage = () => Redirect(FilePath) };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/skyrim-overhaul/downloads");
+    }
+
+    [Fact]
+    public async Task Publish_Live_CallerCancelsDuringPost_Throws()
+    {
+        using var cts = new CancellationTokenSource();
+        var fake = new FakeModDb(HashA)
+        {
+            FormPost = _ =>
+            {
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false, cts.Token));
+    }
+
+    [Fact]
+    public async Task Publish_Live_ChallengeBeforePost_StaysANormalFailure()
+    {
+        var fake = new FakeModDb(HashA) { Upload = Challenge };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Empty(fake.FormPosts);
+        Assert.DoesNotContain("may or may not", res.Summary);
+    }
+
+    [Fact]
     public async Task Publish_Live_RetryFetchesFreshFormHash()
     {
         var posts = 0;
@@ -616,6 +726,8 @@ public sealed class ModDbWriteTests : IDisposable
         public string EditPage { get; set; } = EditForm(HashA);
         public string Home { get; set; } = HomeSignedIn;
         public Func<HttpResponseMessage> PostResponse { get; set; } = () => Redirect("/mods/skyrim-overhaul");
+        public HttpStatusCode ModPageStatus { get; set; } = HttpStatusCode.OK;
+        public string ModPageHtml { get; set; } = ModPage;
         public List<List<Part>> Posts { get; } = [];
         public List<bool> PostHadCookie { get; } = [];
         public RecordingHttpHandler Handler { get; }
@@ -636,7 +748,7 @@ public sealed class ModDbWriteTests : IDisposable
                         PostHadCookie.Add(req.Headers.Contains("Cookie"));
                         return PostResponse();
                     case ("GET", "/mods/skyrim-overhaul"):
-                        return Html(ModPage);
+                        return Html(ModPageHtml, ModPageStatus);
                     default:
                         throw new InvalidOperationException($"Unexpected request {req.Method} {req.RequestUri}");
                 }
@@ -829,6 +941,31 @@ public sealed class ModDbWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdatePage_Live_ChallengeAfterPost_AsksToCheckThePage()
+    {
+        var fake = new FakeEdit { ModPageHtml = ChallengePage, ModPageStatus = HttpStatusCode.Forbidden };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Single(fake.Posts);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}");
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_NetworkErrorDuringPost_AsksToCheckThePage()
+    {
+        var fake = new FakeEdit { PostResponse = () => throw new HttpRequestException("Connection reset by peer") };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}");
+    }
+
+    [Fact]
     public async Task UpdatePage_NoCookie_FailsNamingTheVariableWithoutHttp()
     {
         var fake = new FakeEdit();
@@ -883,6 +1020,7 @@ public sealed class ModDbWriteTests : IDisposable
         public string? FormPage { get; set; }
         public Func<HttpResponseMessage> PostResponse { get; set; } = () => Redirect(NewsPath);
         public string DonePage { get; set; } = NewsDonePage;
+        public HttpStatusCode DoneStatus { get; set; } = HttpStatusCode.OK;
         public List<List<Part>> Posts { get; } = [];
         public List<bool> PostHadCookie { get; } = [];
         public RecordingHttpHandler Handler { get; }
@@ -906,7 +1044,7 @@ public sealed class ModDbWriteTests : IDisposable
                         PostHadCookie.Add(req.Headers.Contains("Cookie"));
                         return PostResponse();
                     case ("GET", NewsPath):
-                        return Html(DonePage);
+                        return Html(DonePage, DoneStatus);
                     default:
                         throw new InvalidOperationException($"Unexpected request {req.Method} {req.RequestUri}");
                 }
@@ -1059,6 +1197,28 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Contains($"{Base}/mods/{Slug}/articles", res.Summary);
         Assert.Contains("before running again", res.Summary);
         Assert.Contains("may or may not", res.Summary);
+    }
+
+    [Fact]
+    public async Task Changelog_Live_ChallengeAfterPost_AsksToCheckBeforeRetrying()
+    {
+        var fake = new FakeNews { DonePage = ChallengePage, DoneStatus = HttpStatusCode.Forbidden };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Single(fake.Posts);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}/articles");
+        Assert.Equal($"{Base}/mods/{Slug}/articles", res.WebUrl);
+    }
+
+    [Fact]
+    public async Task Changelog_Live_NetworkErrorDuringPost_AsksToCheckBeforeRetrying()
+    {
+        var fake = new FakeNews { PostResponse = () => throw new HttpRequestException("Connection reset by peer") };
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}/articles");
     }
 
     [Fact]

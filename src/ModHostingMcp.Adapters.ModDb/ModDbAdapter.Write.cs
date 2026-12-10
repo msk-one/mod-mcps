@@ -163,29 +163,23 @@ public sealed partial class ModDbAdapter
             var outcome = await PostFormAsync(
                 session, form, WithOverrides(form.RoundTripValues(), overrides), [new ModDbFilePart("logo", preview!)], ct);
 
-            if (!outcome.Success && outcome.Refused)
+            var reading = ReadPost(outcome, new PostWording(
+                Form: "add-file form",
+                NothingDone: "Nothing was published. Run again to load a fresh form and upload again.",
+                Unsure: "The file may or may not have been created.",
+                CheckUrl: $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/downloads",
+                CheckFor: $" for '{name}'",
+                Thing: "file"));
+            if (reading.Failure is { } failure)
             {
-                return Failed(
-                    $"ModDB did not accept the add-file form: {string.Join(" ", outcome.Errors)} " +
-                    "Nothing was published. Run again to load a fresh form and upload again.",
-                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps };
-            }
-
-            if (!outcome.Success)
-            {
-                // The result page was not recognized, so the file may exist. Running again blindly could add a second entry.
-                var downloadsUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/downloads";
-                return Failed(
-                    $"ModDB's answer to the add-file form was not recognized: {string.Join(" ", outcome.Errors)} The file may or may not have been created. " +
-                    $"Check {downloadsUrl} for '{name}' before running again.",
-                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps, WebUrl = downloadsUrl };
+                return Failed(failure, [.. outcome.Errors, .. notes]) with { PlannedSteps = steps, WebUrl = reading.CheckUrl ?? addUrl };
             }
 
             var fileSlug = SlugAfter(outcome.FinalUrl, "downloads");
             var warnings = new List<string>(notes);
-            if (outcome.AwaitingAuthorisation)
+            if (reading.AwaitingWarning is { } awaiting)
             {
-                warnings.Add("ModDB shows the file as awaiting authorisation; it appears publicly once ModDB staff approve it.");
+                warnings.Add(awaiting);
             }
 
             if (fileSlug is null)
@@ -307,29 +301,23 @@ public sealed partial class ModDbAdapter
             var outcome = await PostFormAsync(
                 session, form, WithOverrides(form.RoundTripValues(), overrides), [new ModDbFilePart("logo", preview!)], ct);
 
-            if (!outcome.Success && outcome.Refused)
+            var reading = ReadPost(outcome, new PostWording(
+                Form: "news form",
+                NothingDone: "Nothing was posted. Run again to load a fresh form.",
+                Unsure: "The article may or may not have been created.",
+                CheckUrl: $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/articles",
+                CheckFor: $" for '{name}'",
+                Thing: "article"));
+            if (reading.Failure is { } failure)
             {
-                return Failed(
-                    $"ModDB did not accept the news form: {string.Join(" ", outcome.Errors)} " +
-                    "Nothing was posted. Run again to load a fresh form.",
-                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps };
-            }
-
-            if (!outcome.Success)
-            {
-                // A repeat could publish a second public news item, so the user checks first.
-                var articlesUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/articles";
-                return Failed(
-                    $"ModDB's answer to the news form was not recognized: {string.Join(" ", outcome.Errors)} The article may or may not exist. " +
-                    $"Check {articlesUrl} for '{name}' before running again.",
-                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps, WebUrl = articlesUrl };
+                return Failed(failure, [.. outcome.Errors, .. notes]) with { PlannedSteps = steps, WebUrl = reading.CheckUrl ?? addUrl };
             }
 
             var articleSlug = SlugAfter(outcome.FinalUrl, "news");
             var warnings = new List<string>(notes);
-            if (outcome.AwaitingAuthorisation)
+            if (reading.AwaitingWarning is { } awaiting)
             {
-                warnings.Add("ModDB shows the article as awaiting authorisation; it appears publicly once ModDB staff approve it.");
+                warnings.Add(awaiting);
             }
 
             if (articleSlug is null)
@@ -500,25 +488,23 @@ public sealed partial class ModDbAdapter
 
             // The edit form's image inputs are sent as nothing, so the existing images stay.
             var outcome = await PostFormAsync(session, form, WithOverrides(form.RoundTripValues(), overrides), [], ct);
-            if (!outcome.Success && outcome.Refused)
+            var reading = ReadPost(outcome, new PostWording(
+                Form: "edit form",
+                NothingDone: "Nothing was changed.",
+                Unsure: "The page may or may not have been changed.",
+                CheckUrl: pageUrl,
+                CheckFor: string.Empty,
+                Thing: "change",
+                AfterCheck: "; if it changed, start from a new dry run"));
+            if (reading.Failure is { } failure)
             {
-                return Failed(
-                    $"ModDB did not accept the edit form: {string.Join(" ", outcome.Errors)} Nothing was changed.",
-                    outcome.Errors, data);
-            }
-
-            if (!outcome.Success)
-            {
-                return Failed(
-                    $"ModDB's answer to the edit form was not recognized: {string.Join(" ", outcome.Errors)} The page may or may not have been changed. " +
-                    $"Check {pageUrl} before running again; if it changed, start from a new dry run.",
-                    outcome.Errors, data);
+                return Failed(failure, outcome.Errors, data);
             }
 
             var warnings = new List<string>();
-            if (outcome.AwaitingAuthorisation)
+            if (reading.AwaitingWarning is { } awaiting)
             {
-                warnings.Add("ModDB shows the change as awaiting authorisation; it appears publicly once ModDB staff approve it.");
+                warnings.Add(awaiting);
             }
 
             return new SiteActionResult
@@ -541,9 +527,11 @@ public sealed partial class ModDbAdapter
     // ---- Shared steps for the form-based writes ----
 
     /// <summary>
-    /// Runs a write and turns the expected stops (expired session, refused values, a challenge page, a failed
-    /// upload) into a failed result built by <paramref name="failed"/> from a summary and a list of details,
-    /// so a multi-site publish keeps the other sites' results. Network errors and cancellation still throw.
+    /// Runs a write and turns the expected stops before the form post (expired session, refused values, a
+    /// challenge page, a failed upload) into a failed result built by <paramref name="failed"/> from a summary
+    /// and a list of details. Network errors before the post and cancellation still throw. Anything that goes
+    /// wrong once the form post is under way is handled by <see cref="PostFormAsync"/>, never here, because
+    /// these messages say nothing was sent.
     /// </summary>
     private static async Task<T> GuardWriteAsync<T>(Func<Task<T>> run, Func<string, IReadOnlyList<string>, T> failed)
     {
@@ -646,7 +634,12 @@ public sealed partial class ModDbAdapter
         }
     }
 
-    /// <summary>Posts the values and files to the form's action through the session and reads the result page.</summary>
+    /// <summary>
+    /// Posts the values and files to the form's action through the session and reads the result page.
+    /// Once the request is handed to the session, any failure other than the caller's cancellation (a challenge
+    /// on the page after the post, a timeout, a dropped connection, a redirect that cannot be followed) comes
+    /// back as an unconfirmed outcome: ModDB may already have created the item, so a rerun could post it twice.
+    /// </summary>
     private static async Task<ModDbPostOutcome> PostFormAsync(
         ModDbSession session,
         ModDbForm form,
@@ -657,8 +650,68 @@ public sealed partial class ModDbAdapter
         var action = form.Action.ToString();
         EnsureRobotsAllowed(action);
         using var content = BuildFormContent(values, files);
-        var page = await session.PostMultipartAsync(action, content, ct);
+        ModDbPage page;
+        try
+        {
+            page = await session.PostMultipartAsync(action, content, ct);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            return new ModDbPostOutcome(false, false, [DescribeSendFailure(ex)], form.Action, Refused: false);
+        }
+
         return ModDbForm.ParsePostResult(page, form.Name);
+    }
+
+    /// <summary>Words a failure that happened after the form was handed over, without the advice to publish by hand.</summary>
+    private static string DescribeSendFailure(Exception ex) => ex switch
+    {
+        ModDbChallengeException => "ModDB answered with an anti-bot challenge after the form was sent.",
+        OperationCanceledException => "ModDB did not answer in time.",
+        HttpRequestException => $"The connection failed: {ex.Message}",
+        _ => ex.Message
+    };
+
+    /// <summary>How one flow words the result of its post.</summary>
+    /// <param name="Form">The form, as in "the add-file form".</param>
+    /// <param name="NothingDone">Said after a refusal, such as "Nothing was posted."</param>
+    /// <param name="Unsure">Said when the result is not known, such as "The file may or may not have been created."</param>
+    /// <param name="CheckUrl">The page to check before a rerun.</param>
+    /// <param name="CheckFor">What to look for there, with a leading space, or empty.</param>
+    /// <param name="Thing">What may await authorisation: file, article or change.</param>
+    /// <param name="AfterCheck">Added after "before running again", or empty.</param>
+    private sealed record PostWording(
+        string Form, string NothingDone, string Unsure, string CheckUrl, string CheckFor, string Thing, string AfterCheck = "");
+
+    /// <param name="Failure">The failed result's summary, or null when the post succeeded.</param>
+    /// <param name="CheckUrl">Set when the user must check this page before running again.</param>
+    private sealed record PostReading(string? Failure, string? CheckUrl, string? AwaitingWarning);
+
+    /// <summary>
+    /// Reads a post outcome the same way for every flow. A refusal (the form came back with ModDB's error
+    /// tooltip) means nothing was created and a rerun is safe. Anything else that is not a recognized success
+    /// may have gone through, so the user checks <see cref="PostWording.CheckUrl"/> before running again.
+    /// </summary>
+    private static PostReading ReadPost(ModDbPostOutcome outcome, PostWording wording)
+    {
+        var errors = string.Join(" ", outcome.Errors);
+        if (!outcome.Success && outcome.Refused)
+        {
+            return new PostReading($"ModDB did not accept the {wording.Form}: {errors} {wording.NothingDone}", null, null);
+        }
+
+        if (!outcome.Success)
+        {
+            return new PostReading(
+                $"The {wording.Form} was sent, but ModDB's answer could not be confirmed: {errors} {wording.Unsure} " +
+                $"Check {wording.CheckUrl}{wording.CheckFor} before running again{wording.AfterCheck}.",
+                wording.CheckUrl,
+                null);
+        }
+
+        return new PostReading(null, null, outcome.AwaitingAuthorisation
+            ? $"ModDB shows the {wording.Thing} as awaiting authorisation; it appears publicly once ModDB staff approve it."
+            : null);
     }
 
     /// <summary>

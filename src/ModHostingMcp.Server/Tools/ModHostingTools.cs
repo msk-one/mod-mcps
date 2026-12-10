@@ -216,7 +216,24 @@ public sealed class ModHostingTools
                     PreviewImagePath = !string.IsNullOrWhiteSpace(preview_image_path) ? preview_image_path : loaded.ResolvePreviewImage(cfg)
                 };
 
-                results.Add(await adapter.PublishReleaseAsync(req, effectiveDryRun, ct));
+                try
+                {
+                    results.Add(await adapter.PublishReleaseAsync(req, effectiveDryRun, ct));
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                {
+                    // Keep going: a site that already published must stay in the results, or a rerun publishes it twice.
+                    results.Add(new PublishReleaseResult
+                    {
+                        Site = adapter.SiteId,
+                        Success = false,
+                        DryRun = effectiveDryRun,
+                        Mode = effectiveDryRun ? "dry_run" : "error",
+                        Version = effectiveVersion,
+                        Summary = $"{adapter.DisplayName} failed: {ex.Message} The other sites' results are kept. " +
+                                  $"To retry only this site, run again with sites={adapter.SiteId}."
+                    });
+                }
             }
 
             return Serialize(new
