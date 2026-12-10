@@ -41,7 +41,9 @@ public static class ServerBootstrap
             nexusOptions));
 
         services.AddSingleton<IModSiteAdapter>(sp => new ModDbAdapter(
-            sp.GetRequiredService<HttpClient>(),
+            httpHandler is not null
+                ? sp.GetRequiredService<HttpClient>()
+                : new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) },
             sp.GetRequiredService<ReleaseStager>(),
             modDbOptions,
             sp.GetRequiredService<ICredentialResolver>()));

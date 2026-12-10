@@ -13,6 +13,7 @@ public sealed class ModDbChallengeException(string message) : InvalidOperationEx
 /// </summary>
 public sealed class ModDbSession
 {
+    private const int MaxRedirects = 5;
     private readonly HttpClient _http;
     private readonly ModDbOptions _options;
     private readonly string _freemanCookie;
@@ -64,43 +65,66 @@ public sealed class ModDbSession
         return id.Length == 0 ? null : id;
     }
 
-    public async Task<ModDbPage> GetAsync(string url, CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.Add("Accept", "text/html,application/xhtml+xml");
-        return await SendAsync(req, ct);
-    }
+    public async Task<ModDbPage> GetAsync(string url, CancellationToken ct) =>
+        await SendAsync(HttpMethod.Get, new Uri(url), null, ct);
 
-    public async Task<ModDbPage> PostMultipartAsync(string url, MultipartFormDataContent content, CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
-        req.Headers.Add("Accept", "text/html,application/xhtml+xml");
-        return await SendAsync(req, ct);
-    }
+    public async Task<ModDbPage> PostMultipartAsync(string url, MultipartFormDataContent content, CancellationToken ct) =>
+        await SendAsync(HttpMethod.Post, new Uri(url), content, ct);
 
-    private async Task<ModDbPage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+    private async Task<ModDbPage> SendAsync(HttpMethod method, Uri url, HttpContent? content, CancellationToken ct)
     {
-        req.Headers.UserAgent.ParseAdd(_options.UserAgent);
-
-        var onBaseHost = string.Equals(req.RequestUri!.Host, _baseHost, StringComparison.OrdinalIgnoreCase);
-        if (onBaseHost)
+        for (var hop = 0; ; hop++)
         {
-            req.Headers.TryAddWithoutValidation("Cookie", $"freeman={_freemanCookie}");
-            await WaitForTurnAsync(ct);
+            using var req = new HttpRequestMessage(method, url) { Content = content };
+            req.Headers.Add("Accept", "text/html,application/xhtml+xml");
+            req.Headers.UserAgent.ParseAdd(_options.UserAgent);
+
+            if (string.Equals(url.Host, _baseHost, StringComparison.OrdinalIgnoreCase))
+            {
+                req.Headers.TryAddWithoutValidation("Cookie", $"freeman={_freemanCookie}");
+                await WaitForTurnAsync(ct);
+            }
+
+            using var resp = await _http.SendAsync(req, ct);
+
+            if (resp.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+                && resp.Headers.Location is { } location)
+            {
+                if (hop >= MaxRedirects)
+                {
+                    throw new InvalidOperationException($"ModDB redirected more than {MaxRedirects} times starting from '{url}'.");
+                }
+
+                var next = location.IsAbsoluteUri ? location : new Uri(url, location);
+                if (resp.StatusCode is HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
+                {
+                    if (content is not null)
+                    {
+                        throw new InvalidOperationException(
+                            $"ModDB answered the {method} to '{url}' with a {(int)resp.StatusCode} redirect to '{next}'. The form body cannot be re-sent, so the request was not repeated.");
+                    }
+                }
+                else
+                {
+                    method = HttpMethod.Get;
+                    content = null;
+                }
+
+                url = next;
+                continue;
+            }
+
+            var html = await resp.Content.ReadAsStringAsync(ct);
+            if (ModDbHtmlParser.LooksLikeAntiBotChallenge(resp.StatusCode, html))
+            {
+                throw new ModDbChallengeException(
+                    $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)resp.StatusCode}) for '{url}'. " +
+                    "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
+            }
+
+            return new ModDbPage(url, resp.StatusCode, html);
         }
-
-        using var resp = await _http.SendAsync(req, ct);
-        var html = await resp.Content.ReadAsStringAsync(ct);
-        var finalUrl = resp.RequestMessage?.RequestUri ?? req.RequestUri!;
-
-        if (ModDbHtmlParser.LooksLikeAntiBotChallenge(resp.StatusCode, html))
-        {
-            throw new ModDbChallengeException(
-                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)resp.StatusCode}) for '{req.RequestUri}'. " +
-                "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
-        }
-
-        return new ModDbPage(finalUrl, resp.StatusCode, html);
     }
 
     private async Task WaitForTurnAsync(CancellationToken ct)

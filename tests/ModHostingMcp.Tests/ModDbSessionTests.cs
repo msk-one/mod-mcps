@@ -42,6 +42,70 @@ public sealed class ModDbSessionTests
         Assert.Null(cookies[1]);
     }
 
+    private static HttpResponseMessage Redirect(HttpStatusCode code, string location)
+    {
+        var r = new HttpResponseMessage(code);
+        r.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        return r;
+    }
+
+    [Fact]
+    public async Task Session_RedirectToOtherHost_DropsCookie()
+    {
+        var cookies = new List<string?>();
+        var handler = new RecordingHttpHandler(req =>
+        {
+            cookies.Add(req.Headers.TryGetValues("Cookie", out var v) ? string.Join(";", v) : null);
+            return req.RequestUri!.Host == "mock.moddb.test" ? Redirect(HttpStatusCode.Found, "https://elsewhere.test/x") : Html("ok");
+        });
+        var session = new ModDbSession(new HttpClient(handler), Options(), "abc123");
+
+        var page = await session.GetAsync($"{BaseUrl}/x", CancellationToken.None);
+
+        Assert.Equal(["freeman=abc123", null], cookies);
+        Assert.Equal(new Uri("https://elsewhere.test/x"), page.FinalUrl);
+    }
+
+    [Fact]
+    public async Task Session_PostSeeOther_FollowsWithGetAndCookie()
+    {
+        var seen = new List<(HttpMethod Method, string? Cookie)>();
+        var handler = new RecordingHttpHandler(req =>
+        {
+            seen.Add((req.Method, req.Headers.TryGetValues("Cookie", out var v) ? string.Join(";", v) : null));
+            return req.Method == HttpMethod.Post ? Redirect(HttpStatusCode.SeeOther, "/mods/x/done") : Html("done");
+        });
+        var time = new FakeTimeProvider();
+        var session = new ModDbSession(new HttpClient(handler), Options() with { MinRequestInterval = TimeSpan.Zero }, "abc123", time);
+        using var form = new MultipartFormDataContent { { new StringContent("1"), "a" } };
+
+        var page = await session.PostMultipartAsync($"{BaseUrl}/mods/x/add", form, CancellationToken.None);
+
+        Assert.Equal([(HttpMethod.Post, "freeman=abc123"), (HttpMethod.Get, "freeman=abc123")], seen);
+        Assert.Equal(new Uri($"{BaseUrl}/mods/x/done"), page.FinalUrl);
+    }
+
+    [Fact]
+    public async Task Session_PostTemporaryRedirect_Throws()
+    {
+        var handler = new RecordingHttpHandler(_ => Redirect(HttpStatusCode.TemporaryRedirect, "/y"));
+        var session = new ModDbSession(new HttpClient(handler), Options(), "abc123");
+        using var form = new MultipartFormDataContent { { new StringContent("1"), "a" } };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.PostMultipartAsync($"{BaseUrl}/x", form, CancellationToken.None));
+        Assert.Single(handler.Calls);
+    }
+
+    [Fact]
+    public async Task Session_TooManyRedirects_Throws()
+    {
+        var handler = new RecordingHttpHandler(_ => Redirect(HttpStatusCode.Found, "https://elsewhere.test/loop"));
+        var session = new ModDbSession(new HttpClient(handler), Options(), "abc123");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.GetAsync("https://elsewhere.test/loop", CancellationToken.None));
+        Assert.Equal(6, handler.Calls.Count);
+    }
+
     [Fact]
     public async Task Session_ReadsSignedInMember()
     {
