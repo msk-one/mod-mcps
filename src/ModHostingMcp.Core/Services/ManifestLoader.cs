@@ -98,6 +98,11 @@ public static class ManifestLoader
         {
             throw new InvalidDataException("Manifest 'version' is required.");
         }
+
+        if (manifest.Artifact is not null && string.IsNullOrWhiteSpace(manifest.Artifact.Path) && string.IsNullOrWhiteSpace(manifest.Artifact.Url))
+        {
+            throw new InvalidDataException("Manifest 'artifact' needs a 'path', a 'url', or both.");
+        }
     }
 
     internal static string ResolveRelative(string baseDir, string path)

@@ -47,8 +47,9 @@ public sealed record ModManifest
 
 public sealed record ModArtifactSpec
 {
+    /// <summary>Local archive, relative to the manifest. Optional when <see cref="Url"/> is set and every target can fetch from a URL.</summary>
     [JsonPropertyName("path")]
-    public required string Path { get; init; }
+    public string? Path { get; init; }
 
     [JsonPropertyName("url")]
     public string? Url { get; init; }

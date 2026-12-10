@@ -501,14 +501,16 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.DoesNotContain("filename*", raw);
     }
 
-    [Fact]
-    public async Task Publish_Live_ArchiveUrl_UsesWget()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Publish_Live_ArchiveUrl_UsesWget(bool withLocalPath)
     {
         var fake = new FakeModDb(HashA);
         var res = await Adapter(fake.Handler).PublishReleaseAsync(
             Request(b =>
             {
-                b.ArchivePath = Path.Combine(_dir, "not-built-here.zip");
+                b.ArchivePath = withLocalPath ? Path.Combine(_dir, "not-built-here.zip") : string.Empty;
                 b.ArchiveUrl = "https://cdn.example.test/builds/skyrim-overhaul-1.4.3.zip";
             }),
             dryRun: false);
@@ -729,6 +731,24 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Equal("staged_kit", res.Mode);
         Assert.NotNull(res.StagedKit);
         Assert.Contains(res.Warnings, w => w.Contains("MODDB_FREEMAN_COOKIE", StringComparison.Ordinal));
+        Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task Publish_NoCookie_UrlOnly_ExplainsTheKitNeedsAFile()
+    {
+        var handler = new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP expected without a cookie"));
+        var res = await Adapter(handler, cookie: null).PublishReleaseAsync(
+            Request(b =>
+            {
+                b.ArchivePath = string.Empty;
+                b.ArchiveUrl = "https://cdn.example.test/builds/skyrim-overhaul-1.4.3.zip";
+            }),
+            dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("archive_path", res.Summary);
+        Assert.Contains("MODDB_FREEMAN_COOKIE", res.Summary);
         Assert.Empty(handler.Calls);
     }
 

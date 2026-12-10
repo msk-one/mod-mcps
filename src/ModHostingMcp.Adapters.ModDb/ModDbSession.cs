@@ -18,17 +18,17 @@ public sealed class ModDbSession
     private readonly string _freemanCookie;
     private readonly TimeProvider _time;
     private readonly Uri _baseUri;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Queue<DateTimeOffset> _window = new();
-    private DateTimeOffset? _lastRequest;
+    private readonly ModDbPacer _pacer;
 
-    public ModDbSession(HttpClient http, ModDbOptions options, string freemanCookie, TimeProvider? time = null)
+    /// <param name="pacer">Pacer shared with other sessions to the same site. Defaults to one for this session only.</param>
+    public ModDbSession(HttpClient http, ModDbOptions options, string freemanCookie, TimeProvider? time = null, ModDbPacer? pacer = null)
     {
         _http = http;
         _options = options;
         _freemanCookie = freemanCookie;
         _time = time ?? TimeProvider.System;
         _baseUri = new Uri(options.BaseUrl);
+        _pacer = pacer ?? new ModDbPacer(options, _time);
     }
 
     /// <summary>Returns the member name id shown on the home page, or null when not signed in.</summary>
@@ -98,53 +98,12 @@ public sealed class ModDbSession
             return;
         }
 
-        await WaitForTurnAsync(ct);
+        await _pacer.WaitForTurnAsync(ct);
 
         // The cookie only goes to the exact origin: same scheme, host and port as BaseUrl.
         if (url.Scheme == _baseUri.Scheme && url.Port == _baseUri.Port)
         {
             req.Headers.TryAddWithoutValidation("Cookie", $"freeman={_freemanCookie}");
-        }
-    }
-
-    private async Task WaitForTurnAsync(CancellationToken ct)
-    {
-        await _gate.WaitAsync(ct);
-        try
-        {
-            if (_lastRequest is { } last)
-            {
-                await DelayUntilAsync(last + _options.MinRequestInterval, ct);
-            }
-
-            var now = _time.GetUtcNow();
-            while (_window.Count > 0 && now - _window.Peek() >= _options.Window)
-            {
-                _window.Dequeue();
-            }
-
-            if (_window.Count >= _options.WindowRequestLimit)
-            {
-                await DelayUntilAsync(_window.Peek() + _options.Window, ct);
-                _window.Dequeue();
-            }
-
-            var stamp = _time.GetUtcNow();
-            _lastRequest = stamp;
-            _window.Enqueue(stamp);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    private async Task DelayUntilAsync(DateTimeOffset target, CancellationToken ct)
-    {
-        var wait = target - _time.GetUtcNow();
-        if (wait > TimeSpan.Zero)
-        {
-            await Task.Delay(wait, _time, ct);
         }
     }
 }

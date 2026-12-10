@@ -18,6 +18,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
     private readonly ModDbOptions _options;
     private readonly ICredentialResolver _credentials;
     private readonly HttpClient _uploadHttp;
+    private readonly ModDbPacer _pacer;
 
     /// <param name="uploadHttp">Client for ModDB's upload host. It carries no cookie and should have no
     /// timeout of its own (ModDbOptions.UploadTimeout bounds uploads). Defaults to <paramref name="http"/>.</param>
@@ -33,6 +34,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         _stager = stager;
         _options = options ?? new ModDbOptions();
         _credentials = credentials ?? new CredentialResolver();
+        _pacer = new ModDbPacer(_options);
     }
 
     public string SiteId => "moddb";
@@ -50,6 +52,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         CanUpdateChangelog = true,
         CanManageDependencies = false,
         SupportsStagedReleaseKit = true,
+        CanPublishFromUrl = true,
         AuthType = "ModDB session cookie (freeman)",
         AuthEnvVar = ModDbOptions.SessionCookieEnvVar,
         MarkupFormat = "html",
@@ -146,7 +149,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         var masked = _credentials.Mask(cookie);
         try
         {
-            var session = new ModDbSession(_http, _options, cookie);
+            var session = new ModDbSession(_http, _options, cookie, pacer: _pacer);
             var member = await session.GetSignedInMemberAsync(ct);
             return new AuthStatusResult
             {
@@ -255,6 +258,19 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         if (cookie is not null)
         {
             return await PublishReleaseLiveAsync(request, cookie, dryRun, ct);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ArchivePath))
+        {
+            return new PublishReleaseResult
+            {
+                Site = SiteId,
+                Success = false,
+                DryRun = dryRun,
+                Mode = "staged_kit",
+                Version = request.Version,
+                Summary = $"A release kit needs a local archive_path, and none was given. To publish from archive_url instead, set {ModDbOptions.SessionCookieEnvVar} so ModDB can fetch the file itself."
+            };
         }
 
         var staged = await StageReleaseKitAsync(request, dryRun, ct);

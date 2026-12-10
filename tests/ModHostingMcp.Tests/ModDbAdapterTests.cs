@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -207,5 +208,28 @@ public sealed class ModDbAdapterTests
         {
             File.Delete(tempPath);
         }
+    }
+
+    [Fact]
+    public async Task ModDbCalls_SharePacingAcrossOperations()
+    {
+        var handler = new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "<div id='searchbox'><span class='member'><a href='/members/tester'>tester</a></span></div>",
+                Encoding.UTF8, "text/html")
+        });
+        var adapter = new ModDbAdapter(
+            new HttpClient(handler),
+            new ReleaseStager(),
+            new ModDbOptions { BaseUrl = "https://mock.moddb.test", MinRequestInterval = TimeSpan.FromMilliseconds(300) },
+            new CredentialResolver(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = "abcdefghijkl" }));
+
+        var clock = Stopwatch.StartNew();
+        await adapter.ValidateAuthAsync();
+        await adapter.ValidateAuthAsync();
+
+        Assert.Equal(2, handler.Calls.Count);
+        Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(250), $"Second call was not paced: {clock.Elapsed.TotalMilliseconds} ms");
     }
 }

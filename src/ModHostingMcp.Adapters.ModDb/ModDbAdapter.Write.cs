@@ -602,7 +602,7 @@ public sealed partial class ModDbAdapter
     /// <summary>Opens the session for one operation and confirms a member is signed in.</summary>
     private async Task<(ModDbSession Session, string Member)> OpenSessionAsync(string cookie, CancellationToken ct)
     {
-        var session = new ModDbSession(_http, _options, cookie);
+        var session = new ModDbSession(_http, _options, cookie, pacer: _pacer);
         var member = await session.GetSignedInMemberAsync(ct);
         return member is null ? throw new ModDbWriteException(SessionExpiredMessage) : (session, member);
     }

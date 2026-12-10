@@ -235,4 +235,23 @@ public sealed class ModDbSessionTests
         Assert.False(result.Valid);
         Assert.Null(result.Identity);
     }
+
+    [Fact]
+    public async Task Sessions_SharingAPacer_KeepTheIntervalBetweenThem()
+    {
+        var handler = new RecordingHttpHandler(_ => Html("ok"));
+        var time = new FakeTimeProvider();
+        var pacer = new ModDbPacer(Options(), time);
+        var first = new ModDbSession(new HttpClient(handler), Options(), "abc123", time, pacer);
+        var second = new ModDbSession(new HttpClient(handler), Options(), "abc123", time, pacer);
+
+        await first.GetAsync($"{BaseUrl}/one", CancellationToken.None);
+        var pending = second.GetAsync($"{BaseUrl}/two", CancellationToken.None);
+        await Task.Delay(50);
+        Assert.False(pending.IsCompleted);
+
+        time.Advance(Options().MinRequestInterval);
+        await pending;
+        Assert.Equal(2, handler.Calls.Count);
+    }
 }
