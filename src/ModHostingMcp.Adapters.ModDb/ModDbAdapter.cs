@@ -142,6 +142,19 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         },
         new()
         {
+            Name = "add_images",
+            Description = "Add images to a ModDB mod's image gallery through its image form, one post per image, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run checks every file and title and lists what it would add. It skips images whose title the gallery already has, so a rerun does not add them twice.",
+            IsMutating = true,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "images", Type = "array", Required = true, Description = "List of { path, title, description }: a jpg, png or gif file, a title of at most 80 characters and an optional description of at most 2000." },
+                new() { Name = "tags", Type = "string", Required = false, Description = "Comma-separated tags for every image." }
+            ]
+        },
+        new()
+        {
             Name = "validate_archive",
             Description = "Validate a local mod archive against ModDB format and size recommendations and compute SHA-256.",
             IsMutating = false,
@@ -532,6 +545,9 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
 
             case "create_mod_page":
                 return await CreateModPageAsync(parameters, dryRun, ct);
+
+            case "add_images":
+                return await AddImagesAsync(parameters, dryRun, ct);
 
             case "validate_archive":
             {
