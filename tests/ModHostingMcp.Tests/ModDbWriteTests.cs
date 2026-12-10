@@ -593,4 +593,272 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Equal("MODDB_FREEMAN_COOKIE", caps.AuthEnvVar);
         Assert.Equal("html", caps.MarkupFormat);
     }
+
+    // ---- update_mod_page ----
+
+    private const string EditPath = "/mods/skyrim-overhaul/edit";
+    private const string NewSummary = "A rewritten summary for the Skyrim Overhaul page that is comfortably long enough.";
+    private const string NewDescriptionMarkdown = "# Skyrim Overhaul\n\nNow with **weather** fixes.";
+
+    private static string EditForm(string hash, Func<string, string>? tweak = null)
+    {
+        var html = Fixture("mods-edit.html")
+            .Replace("test-mod", Slug, StringComparison.Ordinal)
+            .Replace("0123456789abcdef0123456789abcdef", hash, StringComparison.Ordinal);
+        return tweak is null ? html : tweak(html);
+    }
+
+    private static ModDbForm ParsedEditForm(string html) =>
+        ModDbForm.Parse(html, new Uri(Base + EditPath), "modsform")!;
+
+    private sealed class FakeEdit
+    {
+        public string EditPage { get; set; } = EditForm(HashA);
+        public string Home { get; set; } = HomeSignedIn;
+        public Func<HttpResponseMessage> PostResponse { get; set; } = () => Redirect("/mods/skyrim-overhaul");
+        public List<List<Part>> Posts { get; } = [];
+        public List<bool> PostHadCookie { get; } = [];
+        public RecordingHttpHandler Handler { get; }
+
+        public FakeEdit()
+        {
+            Handler = new RecordingHttpHandler(req =>
+            {
+                Assert.Equal("mock.moddb.test", req.RequestUri!.Host);
+                switch (req.Method.Method, req.RequestUri.AbsolutePath)
+                {
+                    case ("GET", "/"):
+                        return Html(Home);
+                    case ("GET", EditPath):
+                        return Html(EditPage);
+                    case ("POST", EditPath):
+                        Posts.Add(Parts(req));
+                        PostHadCookie.Add(req.Headers.Contains("Cookie"));
+                        return PostResponse();
+                    case ("GET", "/mods/skyrim-overhaul"):
+                        return Html(ModPage);
+                    default:
+                        throw new InvalidOperationException($"Unexpected request {req.Method} {req.RequestUri}");
+                }
+            });
+        }
+    }
+
+    private string DescriptionFile(string markdown = NewDescriptionMarkdown)
+    {
+        var path = Path.Combine(_dir, "description.md");
+        File.WriteAllText(path, markdown);
+        return path;
+    }
+
+    private static Task<SiteActionResult> UpdatePage(ModDbAdapter adapter, object parameters, bool dryRun) =>
+        adapter.ExecuteActionAsync("update_mod_page", JsonSerializer.SerializeToElement(parameters), dryRun);
+
+    private static string FormSha(SiteActionResult res) =>
+        res.Data!.Value.GetProperty("form_sha256").GetString()!;
+
+    [Fact]
+    public async Task UpdatePage_DryRun_ReturnsFingerprintAndDiff()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, description_path = DescriptionFile(), summary = NewSummary }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.True(res.DryRun);
+        Assert.Equal(
+            [("GET", $"{Base}/"), ("GET", $"{Base}{EditPath}")],
+            fake.Handler.Calls.Select(c => (c.Method.Method, c.Url)).ToList());
+        Assert.Equal(ParsedEditForm(EditForm(HashA)).Fingerprint(), FormSha(res));
+        Assert.Contains(FormSha(res), res.Summary);
+
+        var changes = res.Data!.Value.GetProperty("changes").EnumerateArray().ToList();
+        Assert.Equal(["description", "summary"], changes.Select(c => c.GetProperty("field").GetString()).ToList());
+        var description = changes[0];
+        Assert.Contains("Hello", description.GetProperty("before").GetString());
+        Assert.Contains("weather", description.GetProperty("after").GetString());
+        Assert.Equal(NewSummary, changes[1].GetProperty("after").GetString());
+        Assert.Contains("A test summary", changes[1].GetProperty("before").GetString());
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_OnlyReportsFieldsThatChange()
+    {
+        var fake = new FakeEdit();
+        var same = "A test summary that is long enough to pass the minimum length check.";
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, summary = same }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Empty(res.Data!.Value.GetProperty("changes").EnumerateArray());
+        Assert.Contains("nothing", res.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_TruncatesLongDescriptionPreviews()
+    {
+        var fake = new FakeEdit();
+        var long_ = string.Join("\n\n", Enumerable.Range(0, 200).Select(i => $"Paragraph number {i} of the page."));
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, description_path = DescriptionFile(long_) }, dryRun: true);
+
+        var change = res.Data!.Value.GetProperty("changes")[0];
+        Assert.True(change.GetProperty("after").GetString()!.Length < 1000);
+        Assert.True(change.GetProperty("after").GetString()!.Length > 100);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_SummaryTooShort_FailsWithoutPost()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, summary = "Too short." }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("50 to 1000", res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_MissingDescriptionFile_FailsWithoutThrowing()
+    {
+        var fake = new FakeEdit();
+        var missing = Path.Combine(_dir, "nope.md");
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, description_path = missing }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains(missing, res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdatePage_NeitherDescriptionNorSummary_IsRejected()
+    {
+        var fake = new FakeEdit();
+        await Assert.ThrowsAsync<ArgumentException>(() => UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug }, dryRun: true));
+        Assert.Empty(fake.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_RequiresFingerprint()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, summary = NewSummary }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("expected_form_sha256", res.Summary);
+        Assert.Contains("dry run", res.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("form_sha256", res.Summary);
+        Assert.Empty(fake.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_StopsWhenPageChanged()
+    {
+        var older = ParsedEditForm(EditForm(HashA, h => h.Replace("A test summary that is long", "An older summary that is long", StringComparison.Ordinal))).Fingerprint();
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = older }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("changed", res.Summary);
+        Assert.Contains("dry run", res.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_RoundTripsEveryOtherField()
+    {
+        var fake = new FakeEdit();
+        var form = ParsedEditForm(EditForm(HashA));
+        var expected = form.Fingerprint().ToUpperInvariant() + " ";
+        var description = ModDbHtml.FromMarkdown(NewDescriptionMarkdown);
+
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, description_path = DescriptionFile(), summary = NewSummary, expected_form_sha256 = expected },
+            dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        var post = Assert.Single(fake.Posts);
+        Assert.True(Assert.Single(fake.PostHadCookie));
+
+        var want = form.RoundTripValues()
+            .Select(p => p.Key switch
+            {
+                "description" => new KeyValuePair<string, string>("description", description),
+                "summary" => new KeyValuePair<string, string>("summary", NewSummary),
+                _ => p
+            })
+            .Select(p => (p.Key, p.Value))
+            .ToList();
+        Assert.Equal(want, post.Select(p => (p.Name, p.Value!)).ToList());
+
+        Assert.Equal(["1", "3"], post.Where(p => p.Name == "links[]").Select(p => p.Value).ToList());
+        Assert.Equal("7", Value(post, "game"));
+        Assert.Equal(["admin[articles]", "admin[downloads]"], post.Where(p => p.Name.StartsWith("admin[", StringComparison.Ordinal)).Select(p => p.Name).ToList());
+        Assert.Equal(HashA, Value(post, "formhash"));
+        Assert.Equal("Submit", Value(post, "mods"));
+        Assert.DoesNotContain(post, p => p.Name is "icon" or "logo" or "header" || p.FileName is not null);
+        Assert.Contains("Updated", res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_FormErrors_SayNothingChanged()
+    {
+        var fake = new FakeEdit { PostResponse = () => Html(Fixture("post-error.html")) };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("Nothing was changed", res.Summary);
+        Assert.NotEmpty(res.Warnings);
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(500)]
+    public async Task UpdatePage_Live_UnrecognizedResultPage_AsksToCheckThePage(int status)
+    {
+        var fake = new FakeEdit { PostResponse = () => Html(EditForm(HashB), (HttpStatusCode)status) };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.DoesNotContain("Nothing was changed", res.Summary);
+        Assert.Contains($"{Base}/mods/{Slug}", res.Summary);
+        Assert.Contains("before running again", res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdatePage_NoCookie_FailsNamingTheVariableWithoutHttp()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler, cookie: null),
+            new { mod_slug = Slug, summary = NewSummary }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("MODDB_FREEMAN_COOKIE", res.Summary);
+        Assert.Empty(fake.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task UpdatePage_ExpiredCookie_StopsWithTheSessionMessage()
+    {
+        var fake = new FakeEdit { Home = HomeSignedOut };
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, summary = NewSummary }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Equal(ExpiredMessage, res.Summary);
+    }
+
+    [Fact]
+    public void SiteActions_ListUpdateModPage()
+    {
+        var action = Assert.Single(
+            Adapter(new RecordingHttpHandler(_ => throw new InvalidOperationException())).SiteActions,
+            a => a.Name == "update_mod_page");
+        Assert.True(action.IsMutating);
+        Assert.True(action.SupportsDryRun);
+        Assert.Contains(action.Parameters, p => p.Name == "mod_slug" && p.Required);
+        Assert.Contains(action.Parameters, p => p.Name == "expected_form_sha256");
+    }
 }

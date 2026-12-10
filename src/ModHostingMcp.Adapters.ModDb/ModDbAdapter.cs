@@ -99,6 +99,20 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         },
         new()
         {
+            Name = "update_mod_page",
+            Description = "Edit a ModDB mod's description and summary through its edit form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). The form is posted back whole with only those two fields changed. A dry run reads the form and returns form_sha256, a fingerprint of every editable field, and the before and after of each field it would change. A live run needs that value as expected_form_sha256 and stops if the page changed since, so edits made on the website are never overwritten unseen. Images are left as they are.",
+            IsMutating = true,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. Give this or 'summary' (or both)." },
+                new() { Name = "summary", Type = "string", Required = false, Description = "Plain-text summary, 50 to 1000 characters. Omit to leave it as it is." },
+                new() { Name = "expected_form_sha256", Type = "string", Required = false, Description = "form_sha256 from the dry run you reviewed. Required when dry_run is false." }
+            ]
+        },
+        new()
+        {
             Name = "validate_archive",
             Description = "Validate a local mod archive against ModDB format and size recommendations and compute SHA-256.",
             IsMutating = false,
@@ -460,6 +474,9 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
                     Warnings = res.Warnings
                 };
             }
+
+            case "update_mod_page":
+                return await UpdateModPageAsync(parameters, dryRun, ct);
 
             case "validate_archive":
             {

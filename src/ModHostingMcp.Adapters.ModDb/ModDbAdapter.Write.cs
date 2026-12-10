@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using ModHostingMcp.Core.Models;
 using ModHostingMcp.Core.Services;
 
@@ -209,6 +210,191 @@ public sealed partial class ModDbAdapter
             };
         }, Failed);
     }
+
+    // ---- Update the mod page ----
+
+    private const string ModFormName = "modsform";
+    private const int ModSummaryMaxLength = 1000;
+    private const int ChangePreviewLength = 400;
+
+    private async Task<SiteActionResult> UpdateModPageAsync(JsonElement parameters, bool dryRun, CancellationToken ct)
+    {
+        const string action = "update_mod_page";
+        var slug = RequireParam(parameters, "mod_slug");
+        var descriptionPath = Blank(GetOptionalParam(parameters, "description_path"));
+        var summary = GetOptionalParam(parameters, "summary");
+        var hasSummary = !string.IsNullOrWhiteSpace(summary);
+        var expected = Blank(GetOptionalParam(parameters, "expected_form_sha256"))?.ToLowerInvariant();
+        if (descriptionPath is null && !hasSummary)
+        {
+            throw new ArgumentException("Nothing to update: pass 'description_path' or 'summary'.");
+        }
+
+        var editUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/edit";
+        var pageUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}";
+
+        SiteActionResult Failed(string text, IReadOnlyList<string> warnings, object? data = null) => new()
+        {
+            Site = SiteId,
+            Action = action,
+            Success = false,
+            DryRun = dryRun,
+            Summary = text,
+            Data = data is null ? null : JsonSerializer.SerializeToElement(data),
+            Warnings = warnings
+        };
+
+        if (!dryRun && expected is null)
+        {
+            return Failed(
+                "expected_form_sha256 is required for a live update. Do a dry run first (dry_run=true), review the changes, and pass its form_sha256.", []);
+        }
+
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is null)
+        {
+            return Failed(
+                $"Editing a ModDB page needs a signed-in session. Set {ModDbOptions.SessionCookieEnvVar} to the freeman cookie from your browser.", []);
+        }
+
+        return await GuardWriteAsync(async () =>
+        {
+            var (session, member) = await OpenSessionAsync(cookie, ct);
+            var form = await LoadFormAsync(session, editUrl, ModFormName, $"edit {slug}", ct);
+            var fingerprint = form.Fingerprint();
+
+            if (!dryRun && !string.Equals(fingerprint, expected, StringComparison.Ordinal))
+            {
+                return Failed(
+                    $"Not updated: the ModDB edit form changed since the dry run (expected {expected}, found {fingerprint}). " +
+                    "Someone edited the page on the website. Run a new dry run, review the changes and pass its form_sha256.",
+                    [], new { form_sha256 = fingerprint });
+            }
+
+            var problems = new List<string>();
+            string? newDescription = null;
+            if (descriptionPath is not null)
+            {
+                var full = Path.GetFullPath(descriptionPath);
+                if (!File.Exists(full))
+                {
+                    problems.Add($"The description file '{full}' does not exist.");
+                }
+                else
+                {
+                    var markdown = await File.ReadAllTextAsync(full, ct);
+                    if (string.IsNullOrWhiteSpace(markdown))
+                    {
+                        problems.Add($"The description file '{full}' is empty.");
+                    }
+                    else
+                    {
+                        newDescription = ModDbHtml.FromMarkdown(markdown);
+                    }
+                }
+            }
+
+            if (hasSummary)
+            {
+                CheckText(form, "summary", summary!, ModSummaryMaxLength, problems);
+            }
+
+            if (newDescription is not null && form.Fields.All(f => f.Name != "description"))
+            {
+                problems.Add("The ModDB form has no 'description' field. ModDB may have changed the page.");
+            }
+
+            ThrowIfProblems(problems);
+
+            var current = (string Field) => form.Fields.FirstOrDefault(f => f.Name == Field)?.Values.FirstOrDefault() ?? string.Empty;
+            var overrides = new List<KeyValuePair<string, string>>();
+            var changes = new List<object>();
+            void Plan(string field, string? after)
+            {
+                if (after is null || string.Equals(current(field), after, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                overrides.Add(new(field, after));
+                changes.Add(new { field, before = Preview(current(field)), after = Preview(after) });
+            }
+
+            Plan("description", newDescription);
+            Plan("summary", hasSummary ? summary : null);
+
+            var modName = current("name");
+            var fields = string.Join(" and ", overrides.Select(o => o.Key));
+            var data = new { mod_slug = slug, web_url = pageUrl, form_sha256 = fingerprint, changes };
+
+            if (dryRun)
+            {
+                return new SiteActionResult
+                {
+                    Site = SiteId,
+                    Action = action,
+                    Success = true,
+                    DryRun = true,
+                    Summary = overrides.Count == 0
+                        ? $"[DRY RUN] Signed in to ModDB as '{member}'. Nothing would change on '{modName}': the page already has these values. form_sha256={fingerprint}"
+                        : $"[DRY RUN] Signed in to ModDB as '{member}'. Would update the {fields} of '{modName}' through its edit form and send every other field back unchanged. " +
+                          $"To apply, run again with dry_run=false and expected_form_sha256={fingerprint}.",
+                    Data = JsonSerializer.SerializeToElement(data)
+                };
+            }
+
+            if (overrides.Count == 0)
+            {
+                return new SiteActionResult
+                {
+                    Site = SiteId,
+                    Action = action,
+                    Success = true,
+                    DryRun = false,
+                    Summary = $"Nothing sent: '{modName}' already has these values.",
+                    Data = JsonSerializer.SerializeToElement(data)
+                };
+            }
+
+            // The edit form's image inputs are sent as nothing, so the existing images stay.
+            var outcome = await PostFormAsync(session, form, WithOverrides(form.RoundTripValues(), overrides), [], ct);
+            if (!outcome.Success && outcome.Refused)
+            {
+                return Failed(
+                    $"ModDB did not accept the edit form: {string.Join(" ", outcome.Errors)} Nothing was changed.",
+                    outcome.Errors, data);
+            }
+
+            if (!outcome.Success)
+            {
+                return Failed(
+                    $"ModDB's answer to the edit form was not recognized: {string.Join(" ", outcome.Errors)} The page may or may not have been changed. " +
+                    $"Check {pageUrl} before running again; if it changed, start from a new dry run.",
+                    outcome.Errors, data);
+            }
+
+            var warnings = new List<string>();
+            if (outcome.AwaitingAuthorisation)
+            {
+                warnings.Add("ModDB shows the change as awaiting authorisation; it appears publicly once ModDB staff approve it.");
+            }
+
+            return new SiteActionResult
+            {
+                Site = SiteId,
+                Action = action,
+                Success = true,
+                DryRun = false,
+                Summary = $"Updated the {fields} of '{modName}' on ModDB as '{member}': {pageUrl}",
+                Data = JsonSerializer.SerializeToElement(data),
+                Warnings = warnings
+            };
+        }, (text, details) => Failed(text, details));
+    }
+
+    /// <summary>Shortens a value for the change list; the comparison itself always uses the full value.</summary>
+    private static string Preview(string value) =>
+        value.Length <= ChangePreviewLength ? value : value[..ChangePreviewLength] + $"... ({value.Length:N0} characters in all)";
 
     // ---- Shared steps for the form-based writes ----
 
