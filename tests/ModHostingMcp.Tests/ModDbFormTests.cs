@@ -152,4 +152,30 @@ public sealed class ModDbFormTests
         Assert.False(bare.Success);
         Assert.Single(bare.Errors);
     }
+
+    [Fact]
+    public void ParsePostResult_RefusedOnlyWhenModDbShowsErrors()
+    {
+        Assert.True(ModDbForm.ParsePostResult(Page(Fixture("post-error.html")), "downloadsform").Refused);
+        Assert.True(ModDbForm.ParsePostResult(Page(Fixture("post-error-single.html")), "downloadsform").Refused);
+        Assert.False(ModDbForm.ParsePostResult(Page(Fixture("post-success.html")), "downloadsform").Refused);
+
+        // Not recognized: the file may exist, so these must not read as a refusal.
+        Assert.False(ModDbForm.ParsePostResult(Page("<html><body><h1>Hello</h1></body></html>"), "downloadsform").Refused);
+        Assert.False(ModDbForm.ParsePostResult(
+            new ModDbPage(PageUrl, HttpStatusCode.InternalServerError, "<html><body>Oops</body></html>"), "downloadsform").Refused);
+    }
+
+    [Fact]
+    public void ParsePostResult_AwaitingTextDoesNotOverrideErrorTooltip()
+    {
+        var html = Fixture("post-error.html").Replace(
+            "<form", "<p>This mod is currently awaiting authorisation.</p><form", StringComparison.Ordinal);
+        var outcome = ModDbForm.ParsePostResult(Page(html), "downloadsform");
+
+        Assert.False(outcome.Success);
+        Assert.False(outcome.AwaitingAuthorisation);
+        Assert.True(outcome.Refused);
+        Assert.Equal(["Name is required", "Summary is too short"], outcome.Errors);
+    }
 }

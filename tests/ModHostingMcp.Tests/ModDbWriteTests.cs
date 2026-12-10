@@ -467,7 +467,27 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Contains("Name is required", res.Warnings);
         Assert.Contains("Summary is too short", res.Warnings);
         Assert.Contains("Name is required", res.Summary);
+        Assert.Contains("Nothing was published", res.Summary);
         Assert.Null(res.ModFileId);
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(500)]
+    public async Task Publish_Live_UnrecognizedResultPage_AsksToCheckBeforeRetrying(int status)
+    {
+        var fake = new FakeModDb(HashA)
+        {
+            FormPost = _ => Html("<html><body><p>Thanks for your upload</p></body></html>", (HttpStatusCode)status)
+        };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.DoesNotContain("Nothing was published", res.Summary);
+        Assert.DoesNotContain("Run again", res.Summary);
+        Assert.Contains($"{Base}/mods/skyrim-overhaul/downloads", res.Summary);
+        Assert.Contains("before running again", res.Summary);
+        Assert.Equal($"{Base}/mods/skyrim-overhaul/downloads", res.WebUrl);
     }
 
     [Fact]

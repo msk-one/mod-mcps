@@ -14,11 +14,15 @@ public sealed record ModDbFormField(
     int? MaxLength,
     bool Required);
 
+/// <param name="Refused">True only when ModDB answered 2xx with its error tooltip, so it rejected the post and
+/// created nothing. False with <c>Success</c> false means the result page was not recognized and the post
+/// may have gone through.</param>
 public sealed record ModDbPostOutcome(
     bool Success,
     bool AwaitingAuthorisation,
     IReadOnlyList<string> Errors,
-    Uri FinalUrl);
+    Uri FinalUrl,
+    bool Refused);
 
 /// <summary>
 /// A ModDB web form read from a page: its fields with current values, the form hash,
@@ -215,15 +219,16 @@ public sealed partial record ModDbForm(
         var statusOk = (int)page.Status is >= 200 and < 300;
         var isFileForm = formName == "downloadsform";
         var looksDone = isFileForm ? hasFileToggle : !formStillThere;
-        var success = statusOk && (awaiting || (tooltip is null && looksDone));
+        // An error tooltip always means refused, even on a page that also mentions awaiting authorisation.
+        var success = statusOk && tooltip is null && (looksDone || awaiting);
         if (!success && errors.Count == 0)
         {
             errors.Add(statusOk
-                ? "ModDB returned a page that is not a result for this form. The session may have lapsed or the post was not accepted."
+                ? "ModDB returned a page that is not a recognized result for this form."
                 : $"ModDB answered with HTTP {(int)page.Status}.");
         }
 
-        return new ModDbPostOutcome(success, awaiting && success, errors, page.FinalUrl);
+        return new ModDbPostOutcome(success, awaiting && success, errors, page.FinalUrl, statusOk && tooltip is not null);
     }
 
     private static string Clean(HtmlNode node) =>

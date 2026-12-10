@@ -162,12 +162,22 @@ public sealed partial class ModDbAdapter
             var outcome = await PostFormAsync(
                 session, form, WithOverrides(form.RoundTripValues(), overrides), [new ModDbFilePart("logo", preview!)], ct);
 
-            if (!outcome.Success)
+            if (!outcome.Success && outcome.Refused)
             {
                 return Failed(
                     $"ModDB did not accept the add-file form: {string.Join(" ", outcome.Errors)} " +
                     "Nothing was published. Run again to load a fresh form and upload again.",
                     [.. outcome.Errors, .. notes]) with { PlannedSteps = steps };
+            }
+
+            if (!outcome.Success)
+            {
+                // The result page was not recognized, so the file may exist. Running again blindly could add a second entry.
+                var downloadsUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/downloads";
+                return Failed(
+                    $"ModDB's answer to the add-file form was not recognized: {string.Join(" ", outcome.Errors)} The file may or may not have been created. " +
+                    $"Check {downloadsUrl} for '{name}' before running again.",
+                    [.. outcome.Errors, .. notes]) with { PlannedSteps = steps, WebUrl = downloadsUrl };
             }
 
             var fileSlug = SlugAfter(outcome.FinalUrl, "downloads");
