@@ -148,7 +148,9 @@ public sealed class ModHostingTools
         [Description("Comma-separated target site IDs (e.g. 'nexusmods,moddb'). If omitted with manifest_path, publishes to all enabled targets in the manifest.")] string? sites = null,
         [Description("Path to a unified mod-manifest.json file.")] string? manifest_path = null,
         [Description("Version string (overrides manifest version if provided).")] string? version = null,
-        [Description("Local mod archive path (overrides manifest artifact.path if provided).")] string? archive_path = null,
+        [Description("Local mod archive path (overrides manifest artifact.path if provided). Optional for sites that fetch the file from archive_url, such as ModDB.")] string? archive_path = null,
+        [Description("Public URL of the archive, for sites that fetch it themselves such as ModDB (overrides manifest artifact.url if provided).")] string? archive_url = null,
+        [Description("Local preview image path, required by ModDB for new files (overrides the manifest target previewImage if provided).")] string? preview_image_path = null,
         [Description("Game domain slug (single-site mode).")] string? game_domain = null,
         [Description("Mod ID (single-site mode, e.g. Nexus Mods mod ID).")] string? mod_id = null,
         [Description("Mod slug (single-site mode, e.g. ModDB slug).")] string? mod_slug = null,
@@ -167,10 +169,10 @@ public sealed class ModHostingTools
         {
             var loaded = await ManifestLoader.LoadAsync(manifest_path, ct);
             var targetSiteList = ParseSiteList(sites);
-            var resolvedArchive = !string.IsNullOrWhiteSpace(archive_path)
-                ? archive_path
-                : loaded.ResolvedArtifactPath
-                  ?? throw new ArgumentException("Manifest does not specify 'artifact.path' and no 'archive_path' override was provided.");
+            var resolvedArchive = !string.IsNullOrWhiteSpace(archive_path) ? archive_path : loaded.ResolvedArtifactPath;
+            var effectiveArchiveUrl = !string.IsNullOrWhiteSpace(archive_url)
+                ? archive_url
+                : string.IsNullOrWhiteSpace(loaded.Manifest.Artifact?.Url) ? null : loaded.Manifest.Artifact.Url;
 
             var effectiveVersion = !string.IsNullOrWhiteSpace(version) ? version : loaded.Manifest.Version;
             var effectiveChangelog = !string.IsNullOrWhiteSpace(changelog_markdown) ? changelog_markdown : loaded.ChangelogMarkdown;
@@ -185,9 +187,24 @@ public sealed class ModHostingTools
                 throw new InvalidOperationException("No enabled manifest targets matched the requested sites.");
             }
 
-            foreach (var (rawSite, cfg) in matchedTargets)
+            // Check every target before publishing to any, so a missing file never stops a run halfway.
+            var targetAdapters = matchedTargets.Select(kv => (Adapter: _registry.GetRequired(kv.Key), Config: kv.Value)).ToList();
+            if (resolvedArchive is null)
             {
-                var adapter = _registry.GetRequired(rawSite);
+                var needFile = targetAdapters
+                    .Where(t => effectiveArchiveUrl is null || !t.Adapter.Capabilities.CanPublishFromUrl)
+                    .Select(t => t.Adapter.SiteId)
+                    .ToList();
+                if (needFile.Count > 0)
+                {
+                    throw new ArgumentException(
+                        $"No local archive: set 'artifact.path' in the manifest or pass 'archive_path'. {string.Join(", ", needFile)} " +
+                        "needs a local file; 'archive_url' (or 'artifact.url') covers only sites that fetch the file themselves.");
+                }
+            }
+
+            foreach (var (adapter, cfg) in targetAdapters)
+            {
                 var req = new PublishReleaseRequest
                 {
                     Site = adapter.SiteId,
@@ -201,7 +218,7 @@ public sealed class ModHostingTools
                         UpdateGroupId = cfg.UpdateGroupId
                     },
                     Version = effectiveVersion,
-                    ArchivePath = resolvedArchive,
+                    ArchivePath = resolvedArchive ?? string.Empty,
                     FileDisplayName = file_display_name ?? loaded.Manifest.Artifact?.DisplayName ?? $"{loaded.Manifest.Name} v{effectiveVersion}",
                     FileDescription = loaded.Manifest.Summary,
                     Category = category ?? cfg.Category ?? loaded.Manifest.Artifact?.Category ?? "main",
@@ -209,10 +226,30 @@ public sealed class ModHostingTools
                     DescriptionMarkdown = loaded.DescriptionMarkdown,
                     UpdateModVersion = loaded.Manifest.Artifact?.UpdateModVersion ?? true,
                     ArchiveExistingFile = loaded.Manifest.Artifact?.ArchiveExistingFile ?? true,
-                    StagingOutputDir = staging_output_dir ?? cfg.StagingDir
+                    StagingOutputDir = staging_output_dir ?? cfg.StagingDir,
+                    ArchiveUrl = effectiveArchiveUrl,
+                    PreviewImagePath = !string.IsNullOrWhiteSpace(preview_image_path) ? preview_image_path : loaded.ResolvePreviewImage(cfg)
                 };
 
-                results.Add(await adapter.PublishReleaseAsync(req, effectiveDryRun, ct));
+                try
+                {
+                    results.Add(await adapter.PublishReleaseAsync(req, effectiveDryRun, ct));
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                {
+                    // Keep going: a site that already published must stay in the results, or a rerun publishes it twice.
+                    results.Add(new PublishReleaseResult
+                    {
+                        Site = adapter.SiteId,
+                        Success = false,
+                        DryRun = effectiveDryRun,
+                        Mode = effectiveDryRun ? "dry_run" : "error",
+                        Version = effectiveVersion,
+                        Summary = $"{adapter.DisplayName} failed: {ex.Message} The release may or may not have reached " +
+                                  $"{adapter.DisplayName}, so check the site before retrying. The other sites' results are kept; " +
+                                  $"to retry only this site, run again with sites={adapter.SiteId}."
+                    });
+                }
             }
 
             return Serialize(new
@@ -230,12 +267,16 @@ public sealed class ModHostingTools
             throw new ArgumentException("Provide either 'manifest_path' or a single target site in 'sites' (e.g. 'nexusmods').");
         }
 
-        if (string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(archive_path))
-        {
-            throw new ArgumentException("Direct publish_release requires 'version' and 'archive_path' (or pass 'manifest_path').");
-        }
-
         var singleAdapter = _registry.GetRequired(requestedSites[0]);
+        var fromUrlOnly = string.IsNullOrWhiteSpace(archive_path)
+                          && !string.IsNullOrWhiteSpace(archive_url)
+                          && singleAdapter.Capabilities.CanPublishFromUrl;
+        if (string.IsNullOrWhiteSpace(version) || (string.IsNullOrWhiteSpace(archive_path) && !fromUrlOnly))
+        {
+            throw new ArgumentException(
+                "Direct publish_release requires 'version' and 'archive_path' (or pass 'manifest_path'). " +
+                "'archive_url' can replace 'archive_path' only for sites that fetch the file themselves, such as moddb.");
+        }
         var singleResult = await singleAdapter.PublishReleaseAsync(new PublishReleaseRequest
         {
             Site = singleAdapter.SiteId,
@@ -248,11 +289,13 @@ public sealed class ModHostingTools
                 FileId = file_id
             },
             Version = version,
-            ArchivePath = archive_path,
+            ArchivePath = archive_path ?? string.Empty,
             FileDisplayName = file_display_name,
             Category = category ?? "main",
             ChangelogMarkdown = changelog_markdown,
-            StagingOutputDir = staging_output_dir
+            StagingOutputDir = staging_output_dir,
+            ArchiveUrl = archive_url,
+            PreviewImagePath = preview_image_path
         }, effectiveDryRun, ct);
 
         return Serialize(new
@@ -270,6 +313,7 @@ public sealed class ModHostingTools
         [Description("Changelog text in Markdown or plain text.")] string changelog_markdown,
         [Description("Mod ID (required for Nexus Mods).")] string? mod_id = null,
         [Description("Mod slug (required for ModDB).")] string? mod_slug = null,
+        [Description("Local preview image path for the news article, required by ModDB.")] string? preview_image_path = null,
         [Description("Optional staging output directory root.")] string? staging_output_dir = null,
         [Description("Preview without writing live changes. Defaults to true.")] bool? dry_run = null,
         CancellationToken ct = default)
@@ -287,7 +331,8 @@ public sealed class ModHostingTools
             },
             Version = version,
             ChangelogMarkdown = changelog_markdown,
-            StagingOutputDir = staging_output_dir
+            StagingOutputDir = staging_output_dir,
+            PreviewImagePath = preview_image_path
         }, effectiveDryRun, ct);
 
         return Serialize(result);
@@ -362,7 +407,7 @@ public sealed class ModHostingTools
             if (adapter.Capabilities.CanPushFileVersion || adapter.Capabilities.CanUploadNewFile)
             {
                 mode = "live_api";
-                if (string.IsNullOrWhiteSpace(cfg.ModId) && string.IsNullOrWhiteSpace(cfg.FileId))
+                if (string.IsNullOrWhiteSpace(cfg.ModId) && string.IsNullOrWhiteSpace(cfg.ModSlug) && string.IsNullOrWhiteSpace(cfg.FileId))
                 {
                     action = "create_mod_page_first";
                     notes.Add("Missing modId/fileId in manifest; run create_mod to generate the initial page creation kit.");

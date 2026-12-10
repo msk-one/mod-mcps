@@ -146,6 +146,39 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public async Task Manifest_ResolvesModDbPreviewImageAndArtifactUrl()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"modmcp-manifest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var manifestPath = Path.Combine(tempRoot, "mod-manifest.json");
+            await File.WriteAllTextAsync(manifestPath, """
+                {
+                  "id": "demo-mod",
+                  "name": "Demo Mod",
+                  "version": "1.2.3",
+                  "artifact": { "path": "dist/mod.zip", "url": "https://example.com/b.zip" },
+                  "targets": {
+                    "moddb": { "modSlug": "demo-mod", "previewImage": "art/preview.png" },
+                    "nexusmods": { "modId": "42" }
+                  }
+                }
+                """);
+
+            var loaded = await ManifestLoader.LoadAsync(manifestPath);
+            Assert.Equal("https://example.com/b.zip", loaded.Manifest.Artifact!.Url);
+            Assert.Equal("art/preview.png", loaded.Manifest.Targets["moddb"].PreviewImage);
+            Assert.Equal(Path.Combine(tempRoot, "art", "preview.png"), loaded.ResolvePreviewImage(loaded.Manifest.Targets["moddb"]));
+            Assert.Null(loaded.ResolvePreviewImage(loaded.Manifest.Targets["nexusmods"]));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SiteAdapterRegistry_ResolvesAliasesAndFiltersSites()
     {
         var nexus = new FakeAdapter("nexusmods");

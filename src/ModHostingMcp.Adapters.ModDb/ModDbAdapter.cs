@@ -6,21 +6,35 @@ using ModHostingMcp.Core.Services;
 namespace ModHostingMcp.Adapters.ModDb;
 
 /// <summary>
-/// ModDB adapter providing public HTML/RSS read access and deterministic Release Staging Kits
-/// for creation/upload/news maintenance (since ModDB has no official public write API).
-/// Strictly respects robots.txt and never bypasses anti-bot or CAPTCHA challenges.
+/// ModDB adapter: public HTML/RSS reads, form-based writes through a signed-in web session
+/// (MODDB_FREEMAN_COOKIE), and Release Staging Kits when no session cookie is set.
+/// Refuses any URL containing /downloads/start/ (the download links) and never bypasses anti-bot or
+/// CAPTCHA challenges.
 /// </summary>
-public sealed class ModDbAdapter : IModSiteAdapter
+public sealed partial class ModDbAdapter : IModSiteAdapter
 {
     private readonly HttpClient _http;
     private readonly ReleaseStager _stager;
     private readonly ModDbOptions _options;
+    private readonly ICredentialResolver _credentials;
+    private readonly HttpClient _uploadHttp;
+    private readonly ModDbPacer _pacer;
 
-    public ModDbAdapter(HttpClient http, ReleaseStager stager, ModDbOptions? options = null)
+    /// <param name="uploadHttp">Client for ModDB's upload host. It carries no cookie and should have no
+    /// timeout of its own (ModDbOptions.UploadTimeout bounds uploads). Defaults to <paramref name="http"/>.</param>
+    public ModDbAdapter(
+        HttpClient http,
+        ReleaseStager stager,
+        ModDbOptions? options = null,
+        ICredentialResolver? credentials = null,
+        HttpClient? uploadHttp = null)
     {
         _http = http;
+        _uploadHttp = uploadHttp ?? http;
         _stager = stager;
         _options = options ?? new ModDbOptions();
+        _credentials = credentials ?? new CredentialResolver();
+        _pacer = new ModDbPacer(_options);
     }
 
     public string SiteId => "moddb";
@@ -32,16 +46,17 @@ public sealed class ModDbAdapter : IModSiteAdapter
         CanReadMod = true,
         CanListFiles = true,
         CanCreateModPage = false,
-        CanEditModMetadata = false,
-        CanUploadNewFile = false,
-        CanPushFileVersion = false,
-        CanUpdateChangelog = false,
+        CanEditModMetadata = true,
+        CanUploadNewFile = true,
+        CanPushFileVersion = true,
+        CanUpdateChangelog = true,
         CanManageDependencies = false,
         SupportsStagedReleaseKit = true,
-        AuthType = "None for public read; web browser session required for uploads/edits",
-        AuthEnvVar = "(none)",
-        MarkupFormat = "BBCode",
-        Notes = "ModDB has no official public write/upload REST API. This adapter parses public mod pages and official RSS feeds for read/sync operations, and generates validated BBCode Release Staging Kits with direct ModDB upload/edit URLs for authoring."
+        CanPublishFromUrl = true,
+        AuthType = "ModDB session cookie (freeman)",
+        AuthEnvVar = ModDbOptions.SessionCookieEnvVar,
+        MarkupFormat = "html",
+        Notes = "ModDB has no public write API. With MODDB_FREEMAN_COOKIE set, writes go through ModDB's own web forms as the signed-in member: each run loads the form, checks every value against the form's limits, uploads the build to ModDB's upload host (from disk, or from archive_url) and posts the form. A new release is always a new file entry. Dry runs only read the forms. Without the cookie, publishing generates a Release Staging Kit for browser submission. Public reads use mod pages and RSS feeds."
     };
 
     public IReadOnlyList<SiteActionDescriptor> SiteActions { get; } =
@@ -88,6 +103,20 @@ public sealed class ModDbAdapter : IModSiteAdapter
         },
         new()
         {
+            Name = "update_mod_page",
+            Description = "Edit a ModDB mod's description and summary through its edit form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). The form is posted back whole with only those two fields changed. A dry run reads the form and returns form_sha256, a fingerprint of every editable field, and the before and after of each field it would change. A live run needs that value as expected_form_sha256 and stops if the page changed since, so edits made on the website are never overwritten unseen. Images are left as they are.",
+            IsMutating = true,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. Give this or 'summary' (or both)." },
+                new() { Name = "summary", Type = "string", Required = false, Description = "Plain-text summary, 50 to 1000 characters. Omit to leave it as it is." },
+                new() { Name = "expected_form_sha256", Type = "string", Required = false, Description = "form_sha256 from the dry run you reviewed. Required when dry_run is false." }
+            ]
+        },
+        new()
+        {
             Name = "validate_archive",
             Description = "Validate a local mod archive against ModDB format and size recommendations and compute SHA-256.",
             IsMutating = false,
@@ -99,18 +128,54 @@ public sealed class ModDbAdapter : IModSiteAdapter
         }
     ];
 
-    public Task<AuthStatusResult> ValidateAuthAsync(CancellationToken ct = default)
+    public async Task<AuthStatusResult> ValidateAuthAsync(CancellationToken ct = default)
     {
-        return Task.FromResult(new AuthStatusResult
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is null)
         {
-            Site = SiteId,
-            Configured = true,
-            Valid = true,
-            Identity = "public-read / staged-publish",
-            AuthType = Capabilities.AuthType,
-            MaskedCredential = "n/a",
-            Message = "ModDB public read (HTML/RSS) and local Release Staging Kits require no API key. Publishing staged kits uses your signed-in web browser session on moddb.com."
-        });
+            return new AuthStatusResult
+            {
+                Site = SiteId,
+                Configured = true,
+                Valid = true,
+                Identity = "public-read / staged-publish",
+                AuthType = Capabilities.AuthType,
+                MaskedCredential = "n/a",
+                Message = "ModDB public read (HTML/RSS) and local Release Staging Kits require no API key. Publishing staged kits uses your signed-in web browser session on moddb.com. " +
+                          $"Set {ModDbOptions.SessionCookieEnvVar} to publish directly."
+            };
+        }
+
+        var masked = _credentials.Mask(cookie);
+        try
+        {
+            var session = new ModDbSession(_http, _options, cookie, pacer: _pacer);
+            var member = await session.GetSignedInMemberAsync(ct);
+            return new AuthStatusResult
+            {
+                Site = SiteId,
+                Configured = true,
+                Valid = member is not null,
+                Identity = member,
+                AuthType = Capabilities.AuthType,
+                MaskedCredential = masked,
+                Message = member is not null
+                    ? $"Signed in to ModDB as '{member}'."
+                    : $"{ModDbOptions.SessionCookieEnvVar} is set but ModDB shows no signed-in member. The freeman cookie may have expired; copy a fresh one from your browser."
+            };
+        }
+        catch (ModDbChallengeException ex)
+        {
+            return new AuthStatusResult
+            {
+                Site = SiteId,
+                Configured = true,
+                Valid = false,
+                AuthType = Capabilities.AuthType,
+                MaskedCredential = masked,
+                Message = ex.Message
+            };
+        }
     }
 
     public async Task<ModSummary> GetModAsync(ModTarget target, CancellationToken ct = default)
@@ -188,6 +253,38 @@ public sealed class ModDbAdapter : IModSiteAdapter
     }
 
     public async Task<PublishReleaseResult> PublishReleaseAsync(PublishReleaseRequest request, bool dryRun, CancellationToken ct = default)
+    {
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is not null)
+        {
+            return await PublishReleaseLiveAsync(request, cookie, dryRun, ct);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.ArchivePath))
+        {
+            return new PublishReleaseResult
+            {
+                Site = SiteId,
+                Success = false,
+                DryRun = dryRun,
+                Mode = "staged_kit",
+                Version = request.Version,
+                Summary = $"A release kit needs a local archive_path, and none was given. To publish from archive_url instead, set {ModDbOptions.SessionCookieEnvVar} so ModDB can fetch the file itself."
+            };
+        }
+
+        var staged = await StageReleaseKitAsync(request, dryRun, ct);
+        return staged with
+        {
+            Warnings =
+            [
+                .. staged.Warnings,
+                $"{ModDbOptions.SessionCookieEnvVar} is not set, so nothing was posted to ModDB. To publish directly, sign in at moddb.com, copy the value of the 'freeman' cookie and set it as {ModDbOptions.SessionCookieEnvVar}."
+            ]
+        };
+    }
+
+    private async Task<PublishReleaseResult> StageReleaseKitAsync(PublishReleaseRequest request, bool dryRun, CancellationToken ct)
     {
         var slug = ResolveSlug(request.Target);
         var inspection = await _stager.InspectArchiveAsync(request.ArchivePath, ct);
@@ -270,6 +367,12 @@ public sealed class ModDbAdapter : IModSiteAdapter
 
     public async Task<ModMutationResult> UpdateChangelogAsync(UpdateChangelogRequest request, bool dryRun, CancellationToken ct = default)
     {
+        var cookie = _credentials.GetSecret(ModDbOptions.SessionCookieEnvVar);
+        if (cookie is not null)
+        {
+            return await PostChangelogLiveAsync(request, cookie, dryRun, ct);
+        }
+
         var slug = ResolveSlug(request.Target);
         var newsAddUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/news/add";
         var steps = new List<string>
@@ -308,7 +411,11 @@ public sealed class ModDbAdapter : IModSiteAdapter
                 ? $"[DRY RUN] Would generate a ModDB BBCode changelog/news kit at '{kit.StagingDirectory}'."
                 : $"Generated ModDB BBCode changelog kit at '{kit.StagingDirectory}'. Post at {newsAddUrl}.",
             PlannedSteps = steps,
-            Warnings = ["ModDB has no public API for posting changelogs or news; generated BBCode staging kit instead."],
+            Warnings =
+            [
+                "ModDB has no public API for posting changelogs or news; generated BBCode staging kit instead.",
+                $"{ModDbOptions.SessionCookieEnvVar} is not set, so nothing was posted to ModDB. To post the news article directly, sign in at moddb.com, copy the value of the 'freeman' cookie and set it as {ModDbOptions.SessionCookieEnvVar}."
+            ],
             StagedKit = kit
         };
     }
@@ -371,7 +478,7 @@ public sealed class ModDbAdapter : IModSiteAdapter
                 var desc = GetOptionalParam(parameters, "description_markdown");
                 var outDir = GetOptionalParam(parameters, "output_dir");
 
-                var res = await PublishReleaseAsync(new PublishReleaseRequest
+                var res = await StageReleaseKitAsync(new PublishReleaseRequest
                 {
                     Site = SiteId,
                     Target = new ModTarget { Site = SiteId, ModSlug = slug },
@@ -394,6 +501,9 @@ public sealed class ModDbAdapter : IModSiteAdapter
                     Warnings = res.Warnings
                 };
             }
+
+            case "update_mod_page":
+                return await UpdateModPageAsync(parameters, dryRun, ct);
 
             case "validate_archive":
             {
@@ -428,23 +538,19 @@ public sealed class ModDbAdapter : IModSiteAdapter
 
     private async Task<string> FetchTextAsync(string url, string acceptHeader, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.Add("Accept", acceptHeader);
-        req.Headers.UserAgent.ParseAdd(_options.UserAgent);
+        var (finalUrl, status, body) = await ModDbRedirects.SendAsync(
+            _http, HttpMethod.Get, new Uri(url), null, acceptHeader, _options.UserAgent, (_, _, _) => Task.CompletedTask, ct);
 
-        using var resp = await _http.SendAsync(req, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-
-        if (ModDbHtmlParser.LooksLikeAntiBotChallenge(resp.StatusCode, body))
+        if (ModDbHtmlParser.LooksLikeAntiBotChallenge(status, body))
         {
             throw new InvalidOperationException(
-                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)resp.StatusCode}) for '{url}'. " +
+                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)status}) for '{finalUrl}'. " +
                 "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
         }
 
-        if (!resp.IsSuccessStatusCode)
+        if ((int)status is < 200 or >= 300)
         {
-            throw new HttpRequestException($"ModDB request to '{url}' failed with HTTP {(int)resp.StatusCode}.");
+            throw new HttpRequestException($"ModDB request to '{url}' failed with HTTP {(int)status}.");
         }
 
         return body;
@@ -480,7 +586,7 @@ public sealed class ModDbAdapter : IModSiteAdapter
     {
         if (url.Contains("/downloads/start/", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("Blocked request to '/downloads/start/': restricted by ModDB robots.txt.");
+            throw new InvalidOperationException("Blocked request to '/downloads/start/': ModHosting MCP does not fetch ModDB download links.");
         }
     }
 

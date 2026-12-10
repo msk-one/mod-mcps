@@ -69,7 +69,11 @@ public sealed class McpEndToEndTests
             var serverOptions = new ServerOptions { Transport = "http", Host = "127.0.0.1", Port = port, EndpointPath = "/mcp", DefaultDryRun = true };
             var app = ServerBootstrap.BuildHttpApp(
                 serverOptions,
-                credentialResolver: new CredentialResolver(new Dictionary<string, string?> { ["NEXUSMODS_API_KEY"] = "e2e-nexus-key" }),
+                credentialResolver: new CredentialResolver(new Dictionary<string, string?>
+                {
+                    ["NEXUSMODS_API_KEY"] = "e2e-nexus-key",
+                    [ModDbOptions.SessionCookieEnvVar] = null
+                }),
                 httpHandler: mockUpstream,
                 nexusOptions: new NexusModsOptions
                 {
@@ -115,6 +119,16 @@ public sealed class McpEndToEndTests
                 Assert.False(dryErr);
                 Assert.Empty(mockUpstream.Calls);
                 Assert.Contains("\"dryRun\": true", dryJson);
+
+                // A ModDB target set by modSlug alone is ready for a new file, not missing its page.
+                var (planErr, planJson) = await client.CallToolTextAsync("plan_sync", new Dictionary<string, object?>
+                {
+                    ["manifest_path"] = manifestPath
+                });
+                Assert.False(planErr);
+                Assert.Contains("upload_new_file", planJson);
+                Assert.DoesNotContain("create_mod_page_first", planJson);
+                Assert.Empty(mockUpstream.Calls);
 
                 // Live multi-site publish executes Nexus v3 upload AND writes ModDB staging kit!
                 var (liveErr, liveJson) = await client.CallToolTextAsync("publish_release", new Dictionary<string, object?>

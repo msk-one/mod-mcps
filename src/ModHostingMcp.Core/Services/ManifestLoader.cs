@@ -11,6 +11,12 @@ public sealed record LoadedManifest
     public string? DescriptionMarkdown { get; init; }
     public string? ChangelogMarkdown { get; init; }
     public string? ResolvedArtifactPath { get; init; }
+
+    /// <summary>Resolves a target's previewImage against the manifest folder, like artifact.path. Null when unset.</summary>
+    public string? ResolvePreviewImage(ModSiteTargetConfig target)
+        => string.IsNullOrWhiteSpace(target.PreviewImage)
+            ? null
+            : ManifestLoader.ResolveRelative(BaseDirectory, target.PreviewImage);
 }
 
 public static class ManifestLoader
@@ -92,8 +98,13 @@ public static class ManifestLoader
         {
             throw new InvalidDataException("Manifest 'version' is required.");
         }
+
+        if (manifest.Artifact is not null && string.IsNullOrWhiteSpace(manifest.Artifact.Path) && string.IsNullOrWhiteSpace(manifest.Artifact.Url))
+        {
+            throw new InvalidDataException("Manifest 'artifact' needs a 'path', a 'url', or both.");
+        }
     }
 
-    private static string ResolveRelative(string baseDir, string path)
+    internal static string ResolveRelative(string baseDir, string path)
         => Path.IsPathRooted(path) ? path : Path.GetFullPath(Path.Combine(baseDir, path));
 }

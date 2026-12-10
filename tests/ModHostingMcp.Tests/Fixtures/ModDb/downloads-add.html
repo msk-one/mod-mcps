@@ -1,0 +1,38 @@
+<html><head><title>Add file</title></head><body>
+<div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+<form name="downloadsform" method="post" action="/mods/test-mod/downloads/add" enctype="multipart/form-data">
+<input type="hidden" name="formhash" value="0123456789abcdef0123456789abcdef">
+<input type="hidden" name="legacy" value="0">
+<input type="hidden" name="platformstemp" value="1">
+<input type="file" name="filedata" id="downloadsfiledata">
+<input type="file" name="logo" id="downloadslogo">
+<select name="datechoose" id="downloadsdatechoose"><option value="0">Release file immediately</option><option value="1">Release when the date hits:</option></select>
+<input type="text" name="datebuild" id="downloadsdatebuild" maxlength="23" value="">
+<select name="category" id="downloadscategory">
+<option value="">Select</option>
+<option value="2">Full Version</option>
+<option value="3">Demo</option>
+<option value="4">Patch</option>
+<option value="5">Server</option>
+<option value="24">Other</option>
+</select>
+<input type="text" name="tags" id="downloadstags" maxlength="400" value="">
+<input type="text" name="name" id="downloadsname" maxlength="80" required value="">
+<textarea name="summary" id="downloadssummary" required></textarea>
+<textarea name="description" id="downloadsdescription"></textarea>
+<select name="links[]" id="downloadslinks" multiple>
+<option value="Windows|platforms1">Windows</option>
+<option value="Linux|platforms2">Linux</option>
+</select>
+<select name="links[]" id="downloadslinkedmod" multiple>
+<option value="Some Mod (Some Game)|mods100" selected>Some Mod (Some Game)</option>
+</select>
+<input type="submit" name="downloads" value="Submit">
+</form>
+<script>
+$("#downloadsfiledata").handleUpload({uploadUrl: "https://upload.moddb.com/downloads/ajax/upload/0123456789abcdef0123456789abcdef", progress: true});
+$("#downloadssummary").formCounter(1000, 50, "");
+$("#downloadsfiledata").validateFile(52428800, "zip|rar|7z|exe");
+$("#downloadslogo").validateFile(8192, "gif|jpg|jpeg|png");
+</script>
+</body></html>

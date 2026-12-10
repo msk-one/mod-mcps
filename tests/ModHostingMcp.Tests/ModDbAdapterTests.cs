@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -87,6 +88,37 @@ public sealed class ModDbAdapterTests
     }
 
     [Fact]
+    public async Task GetMod_FollowsRedirectToCanonicalUrl_WithoutCookie()
+    {
+        var cookies = new List<bool>();
+        var handler = new RecordingHttpHandler(req =>
+        {
+            cookies.Add(req.Headers.Contains("Cookie"));
+            if (req.RequestUri!.AbsolutePath == "/mods/skyrim-overhaul-old")
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+                redirect.Headers.Location = new Uri("/mods/skyrim-overhaul", UriKind.Relative);
+                return redirect;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(SampleModDbHtml, Encoding.UTF8, "text/html")
+            };
+        });
+        var adapter = new ModDbAdapter(
+            new HttpClient(handler),
+            new ReleaseStager(),
+            new ModDbOptions { BaseUrl = "https://mock.moddb.test" },
+            new CredentialResolver(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = null }));
+
+        var mod = await adapter.GetModAsync(new ModTarget { Site = "moddb", ModSlug = "skyrim-overhaul-old" });
+
+        Assert.Equal("Skyrim Overhaul", mod.Name);
+        Assert.Equal(2, handler.Calls.Count);
+        Assert.DoesNotContain(true, cookies);
+    }
+
+    [Fact]
     public async Task GetMod_DetectsAntiBotChallenge_AndRefusesBypass()
     {
         var handler = new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
@@ -125,7 +157,8 @@ public sealed class ModDbAdapterTests
             var adapter = new ModDbAdapter(
                 new HttpClient(new RecordingHttpHandler(_ => throw new InvalidOperationException("No HTTP needed for staging"))),
                 new ReleaseStager(),
-                new ModDbOptions { BaseUrl = "https://www.moddb.com" });
+                new ModDbOptions { BaseUrl = "https://www.moddb.com" },
+                new CredentialResolver(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = null }));
 
             var res = await adapter.PublishReleaseAsync(new PublishReleaseRequest
             {
@@ -175,5 +208,28 @@ public sealed class ModDbAdapterTests
         {
             File.Delete(tempPath);
         }
+    }
+
+    [Fact]
+    public async Task ModDbCalls_SharePacingAcrossOperations()
+    {
+        var handler = new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "<div id='searchbox'><span class='member'><a href='/members/tester'>tester</a></span></div>",
+                Encoding.UTF8, "text/html")
+        });
+        var adapter = new ModDbAdapter(
+            new HttpClient(handler),
+            new ReleaseStager(),
+            new ModDbOptions { BaseUrl = "https://mock.moddb.test", MinRequestInterval = TimeSpan.FromMilliseconds(300) },
+            new CredentialResolver(new Dictionary<string, string?> { [ModDbOptions.SessionCookieEnvVar] = "abcdefghijkl" }));
+
+        var clock = Stopwatch.StartNew();
+        await adapter.ValidateAuthAsync();
+        await adapter.ValidateAuthAsync();
+
+        Assert.Equal(2, handler.Calls.Count);
+        Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(250), $"Second call was not paced: {clock.Elapsed.TotalMilliseconds} ms");
     }
 }

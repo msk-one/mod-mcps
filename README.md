@@ -13,7 +13,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
-    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes to Nexus Mods through the official API, or prepares a form kit that you submit to ModDB in your browser.">
+    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes through an adapter for each site. The Nexus Mods adapter uses the official API. The ModDB adapter works on top of ModDB's own submission system, filling its forms with your signed-in session. Steam Workshop, CurseForge and Modrinth adapters are coming next.">
   </picture>
 </p>
 
@@ -30,13 +30,14 @@
 | "Did anyone edit the Nexus page since we last published?" | `diff_mod_description` |
 | "List the gallery images on the page with their URLs" | `get_mod_page` |
 | "Add the 2.1.0 changelog on Nexus Mods and ModDB" | `update_changelog` |
+| "Update our ModDB description from this Markdown file" | `update_mod_page` through `run_site_action`, dry run first |
 | "Is the manifest's version live on every site?" | `plan_sync` |
 
 <p align="center">
   <img src="docs/images/push-file-version.svg" width="860" alt="Terminal: a dry run of push_file_version validates the archive and lists the three API calls it will make, then the live run uploads it as version 2.1.0. Sample values.">
 </p>
 
-Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action, ModHosting MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page. The kit goes to `.modmcp/staging/<site>/<version>/` as `release-kit.json`, `INSTRUCTIONS.md` and, when there is a description, `description.bbcode`.
+Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action and no signed-in session is available, ModHosting MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page. The kit goes to `.modmcp/staging/<site>/<version>/` as `release-kit.json`, `INSTRUCTIONS.md` and, when there is a description, `description.bbcode`.
 
 `modhosting-mcp-client` in the images is the client CLI in `src/ModHostingMcp.Client`. From a clone you run it with `dotnet run --project src/ModHostingMcp.Client --`. The MCP server that your AI client starts is `src/ModHostingMcp.Server`.
 
@@ -53,7 +54,7 @@ ModHosting MCP works with any client that speaks the Model Context Protocol over
 
 * The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 * For Nexus Mods: a personal API key from [your Nexus Mods account](https://www.nexusmods.com/settings/api-keys). Writes need the account to be on the mod's team, and `get_mod_page` reads a public page without a key.
-* For ModDB: no key. Reading uses public pages and RSS, and publishing goes through your own signed-in browser session.
+* For ModDB: no key for reading, which uses public pages and RSS. Publishing needs your `freeman` session cookie, see [Publishing to ModDB](#publishing-to-moddb). Without it, publishing writes a kit for you to submit in your browser.
 
 ## Build and test
 
@@ -110,7 +111,7 @@ dotnet run --project src/ModHostingMcp.Client -c Release -- auth
 | `get_mod` | Reads a mod's name, version, author and stats |
 | `list_mod_files` | Lists a mod's files |
 | `create_mod` | Prepares a new mod page. Neither site has an API for this, so it builds the kit for the form |
-| `publish_release` | Uploads a new version, or prepares the release kit where uploads are web-only |
+| `publish_release` | Uploads a new version, or prepares the release kit where no upload is possible (ModDB without `MODDB_FREEMAN_COOKIE`) |
 | `update_changelog` | Adds changelog entries for a version |
 | `plan_sync` | Checks a `mod-manifest.json` and its build files, optionally against the live versions, and plans what to publish where |
 | `list_site_actions` | Lists the actions one site adds on top of the shared tools |
@@ -124,9 +125,9 @@ The shared tools read one `mod-manifest.json` that describes the mod and where i
 | --- | --- | --- |
 | Read a mod and its files | API v1, GraphQL v2 and API v3 | Public pages and RSS feeds |
 | Create a mod page | Kit for the website form | Kit for the website form |
-| Upload files and versions | API v3: single-part up to 100 MiB, multipart above | Release kit and a link to the upload form |
-| Changelogs | API v3 | Kit for a news post |
-| Page description and summary | Read, diff and publish through API v3 | Not supported |
+| Upload files and versions | API v3: single-part up to 100 MiB, multipart above | New file entry through the web form; release kit without `MODDB_FREEMAN_COOKIE` |
+| Changelogs | API v3 | News article through the web form; kit without `MODDB_FREEMAN_COOKIE` |
+| Page description and summary | Read, diff and publish through API v3 | Edit form, with `update_mod_page` |
 | Gallery images | Read through API v3; uploads are web-only | Not supported |
 
 An AI client calls these through `run_site_action`, with the site, the action and its parameters as JSON, and `list_site_actions` lists the parameters. The client CLI's `action` command does the same from a terminal.
@@ -153,7 +154,8 @@ An AI client calls these through `run_site_action`, with the site, the action an
 | --- | --- |
 | `parse_mod_page` | Reads a mod page's public details |
 | `list_rss_updates` | Reads a mod's downloads or news RSS feed |
-| `prepare_release_kit` | Checks an archive and builds the kit for the upload form |
+| `update_mod_page` | Edits the mod's description (from a Markdown file) and summary through its edit form. Needs `MODDB_FREEMAN_COOKIE` |
+| `prepare_release_kit` | Checks an archive and builds the kit for the upload form. This is what `publish_release` and `update_changelog` write when `MODDB_FREEMAN_COOKIE` is not set |
 | `validate_archive` | Checks an archive against ModDB's format and size advice and hashes it |
 
 ### Pushing a new file version to Nexus Mods
@@ -185,6 +187,30 @@ dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods upd
 dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods update_mod_description --live --args '{"game_domain":"skyrimspecialedition","mod_id":"51234","local_path":"dist/description.bbcode","expected_live_sha256":"<live_sha256 from the dry run>"}'
 ```
 
+### Publishing to ModDB
+
+ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release`, `update_changelog` and `update_mod_page` load ModDB's own web forms and post them as the signed-in member, at most one request a second. Every run checks the values against the form's limits first, and a dry run only reads the forms.
+
+* `publish_release` adds a new file entry with the version in its name. It uploads the build from `archive_path`, or asks ModDB to fetch `archive_url` (or the manifest's `artifact.url`), which files over 30 GB need. With `archive_url` set, no local file is needed, and a manifest can leave out `artifact.path` when all its targets fetch from a URL. A new file needs a preview image: `preview_image_path`, or `previewImage` under `targets.moddb` in the manifest.
+* `update_changelog` posts the changelog as a News article. It needs a preview image too, and takes it only from `preview_image_path`.
+* `update_mod_page` posts the mod's edit form back whole with only the description and summary changed. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. Images stay as they are.
+
+ModDB staff may review new files, articles and edits before they show publicly. The result then says it is awaiting authorisation.
+
+To get the cookie, sign in at moddb.com with any method (password, Steam, Google, Twitter or Facebook), then copy the value of the cookie named `freeman` for `www.moddb.com` from your browser's storage or cookies panel. It is a full session for your account, so treat it like a password. When it expires, `validate_auth` says so and you copy a fresh one.
+
+On macOS you can keep it in Keychain and load it from your shell profile:
+
+```bash
+security add-generic-password -a "$USER" -s MODDB_FREEMAN_COOKIE -w
+# in ~/.zshrc
+export MODDB_FREEMAN_COOKIE="$(security find-generic-password -a "$USER" -s MODDB_FREEMAN_COOKIE -w)"
+```
+
+Pass it to the server like the Nexus Mods key, for example with `-e MODDB_FREEMAN_COOKIE="$MODDB_FREEMAN_COOKIE"` in `claude mcp add`. The cookie is sent only to `www.moddb.com`, never to the upload host, and tools show it only masked.
+
+Without the cookie, `publish_release` and `update_changelog` write the kit described above, and the result says how to set the cookie.
+
 ### Resources and prompts
 
 | Resource | Contents |
@@ -204,7 +230,7 @@ The server also offers three prompts, which give the AI client a step-by-step pl
 * **Creating a mod page.** Neither site has an API for it, so `create_mod` builds the kit and you submit the form.
 * **Uploading gallery images to Nexus Mods.** The v3 API has no image upload. Upload them on the website, then `get_mod_page` returns their URLs by title.
 * **Deleting or archiving a whole file on Nexus Mods.** The v3 API can rename a file and archive the version a new upload replaces, but not remove a file.
-* **Uploading to ModDB.** ModDB has no upload API, so `prepare_release_kit` writes the files and fields for its form.
+* **Replacing a ModDB file in place.** Each release is a new file entry. Creating a mod page on ModDB is kit only, as above.
 
 ## Adding a site
 
@@ -212,10 +238,10 @@ Each site is one class that implements [`IModSiteAdapter`](src/ModHostingMcp.Cor
 
 ## Data and security
 
-* **Credentials:** the Nexus Mods API key comes from the `NEXUSMODS_API_KEY` environment variable. Tools and `auth` show it only masked.
+* **Credentials:** the Nexus Mods API key comes from the `NEXUSMODS_API_KEY` environment variable, and the ModDB session cookie from `MODDB_FREEMAN_COOKIE`. Tools and `auth` show them only masked.
 * **Dry run by default:** every tool that changes something defaults to `dry_run=true`. Set `MODMCP_DEFAULT_DRY_RUN=false` only if you want writes to run live without `dry_run=false` on each call.
 * **Your own permissions:** ModHosting MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
-* **ModDB:** reads follow `robots.txt` and stop at a CAPTCHA or other bot check instead of trying to get past it.
+* **ModDB:** when ModDB answers 403, 429 or 503 with a CAPTCHA or Cloudflare challenge page, ModHosting MCP stops and does not retry or try to get past it. Writes go through the same add and edit form pages you use on the website, signed in as the member whose cookie you set, so they can do only what that member can do.
 
 ## Environment variables
 
@@ -226,13 +252,14 @@ Each site is one class that implements [`IModSiteAdapter`](src/ModHostingMcp.Cor
 | `MODMCP_SITES` | Comma-separated list of the site adapters to enable, for example `nexusmods,moddb` |
 | `MODMCP_TRANSPORT` | `stdio` (default) or `http` |
 | `NEXUSMODS_API_BASE` | Override for the Nexus Mods v3 base URL (default `https://api.nexusmods.com/v3`) |
+| `MODDB_FREEMAN_COOKIE` | The `freeman` cookie from a signed-in `www.moddb.com` session. Enables direct publishing to ModDB |
 | `MODDB_BASE_URL` | Override for the ModDB base URL (default `https://www.moddb.com`) |
 
 ## FAQ
 
 ### Do I need an API key to read a mod?
 
-On a public Nexus Mods page, `get_mod_page` and `diff_mod_description` work without a key. `get_mod` and `list_mod_files` call endpoints that need one, and so do uploads, changelogs and description updates, which also need the key's account to be on the mod's team. ModDB needs no key.
+On a public Nexus Mods page, `get_mod_page` and `diff_mod_description` work without a key. `get_mod` and `list_mod_files` call endpoints that need one, and so do uploads, changelogs and description updates, which also need the key's account to be on the mod's team. Reading on ModDB needs no key; publishing there needs `MODDB_FREEMAN_COOKIE`.
 
 ### Can it delete my files or my mod?
 

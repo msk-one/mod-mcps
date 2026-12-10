@@ -20,4 +20,7 @@ public sealed record SiteCapabilities
     public required string AuthEnvVar { get; init; }
     public required string MarkupFormat { get; init; }
     public string? Notes { get; init; }
+
+    /// <summary>True when the site can fetch a release from a URL, so publish_release needs no local archive_path.</summary>
+    public bool CanPublishFromUrl { get; init; }
 }

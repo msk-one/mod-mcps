@@ -1,0 +1,22 @@
+<html><body>
+<div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+<form name="articlesform" method="post" action="/mods/test-mod/articles/add" enctype="multipart/form-data">
+<input type="hidden" name="formhash" value="0123456789abcdef0123456789abcdef">
+<input type="hidden" name="platformstemp" value="1">
+<input type="file" name="logo">
+<select name="type"><option value="1" selected>News</option><option value="2">Feature</option></select>
+<input type="text" name="subtype" value=""><input type="text" name="meta" value="">
+<select name="datechoose"><option value="0">Release everywhere</option><option value="2">Release on linked pages</option><option value="1">Release when the date hits</option></select>
+<input type="text" name="datebuild" maxlength="23" value="">
+<input type="text" name="tags" maxlength="400" value="">
+<input type="text" name="name" maxlength="100" required value="">
+<textarea name="summary" id="articlessummary" required></textarea>
+<textarea name="description" required></textarea>
+<select name="links[]" multiple><option value="Windows|platforms1">Windows</option></select>
+<select name="links[]" multiple><option value="Some Mod (Some Game)|mods100" selected>Some Mod (Some Game)</option></select>
+<input type="submit" name="articles" value="Submit">
+</form>
+<script>
+$("#articlessummary").formCounter(500, 50, "");
+</script>
+</body></html>
