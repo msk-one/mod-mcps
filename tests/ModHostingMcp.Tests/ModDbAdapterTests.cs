@@ -232,4 +232,13 @@ public sealed class ModDbAdapterTests
         Assert.Equal(2, handler.Calls.Count);
         Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(250), $"Second call was not paced: {clock.Elapsed.TotalMilliseconds} ms");
     }
+
+    [Theory]
+    [InlineData("<div class=\"title\"><h2 itemprop=\"name\"><a href=\"/mods/obmp\">OBMP - Oblivion Remastered Multiplayer</a></h2></div><meta property=\"og:title\" content=\"OBMP - Oblivion Remastered Multiplayer mod\" />")]
+    [InlineData("<meta property=\"og:title\" content=\"OBMP - Oblivion Remastered Multiplayer mod\" />")]
+    public void ParseModPage_ReadsThePlainName(string html)
+    {
+        var mod = ModDbHtmlParser.ParseModPage($"<html><head></head><body>{html}</body></html>", "obmp", "https://www.moddb.com/mods/obmp");
+        Assert.Equal("OBMP - Oblivion Remastered Multiplayer", mod.Name);
+    }
 }

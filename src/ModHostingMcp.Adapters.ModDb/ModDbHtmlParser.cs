@@ -26,13 +26,26 @@ public static partial class ModDbHtmlParser
     [GeneratedRegex(@"v?(\d+\.\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.]+)?)")]
     private static partial Regex VersionRegex();
 
+    private static string? StripTypeSuffix(string? title)
+    {
+        if (title is null)
+        {
+            return null;
+        }
+
+        var trimmed = title.Trim();
+        return trimmed.EndsWith(" mod", StringComparison.OrdinalIgnoreCase) ? trimmed[..^4].TrimEnd() : trimmed;
+    }
+
     public static ModSummary ParseModPage(string html, string slug, string pageUrl)
     {
         var doc = new HtmlDocument();
         doc.LoadHtml(html);
 
+        // The page heading holds the plain name; og:title adds " mod" (or " addon") after it.
         var title =
-            GetMetaContent(doc, "property", "og:title")
+            CleanText(doc.DocumentNode.SelectSingleNode("//div[contains(@class,'title')]//h2[@itemprop='name']//a")?.InnerText)
+            ?? StripTypeSuffix(GetMetaContent(doc, "property", "og:title"))
             ?? CleanText(doc.DocumentNode.SelectSingleNode("//div[contains(@class,'title')]//h2//a")?.InnerText)
             ?? CleanText(doc.DocumentNode.SelectSingleNode("//h1")?.InnerText)
             ?? CleanText(doc.DocumentNode.SelectSingleNode("//title")?.InnerText)
