@@ -117,6 +117,44 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         },
         new()
         {
+            Name = "create_mod_page",
+            Description = "Register a new mod page on ModDB through its add-mod form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run reads the form, looks the game up with ModDB's own game search, checks every value and image against the form's limits, and refuses when you already have a mod with the same name. It sends nothing. New mod pages wait for ModDB staff approval before they appear publicly.",
+            IsMutating = true,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "name", Type = "string", Required = true, Description = "Mod name, at most 80 characters." },
+                new() { Name = "summary", Type = "string", Required = true, Description = "Plain-text summary, 50 to 1000 characters." },
+                new() { Name = "game", Type = "string", Required = true, Description = "The game, by its ModDB name (looked up with ModDB's game search) or its numeric ModDB id." },
+                new() { Name = "logo_path", Type = "string", Required = true, Description = "Logo image shown when browsing mods: gif, jpg or png, up to 8 MB, 1024x768 or larger recommended." },
+                new() { Name = "genre", Type = "string", Required = true, Description = "Genre by name or id, for example 'Role Playing'." },
+                new() { Name = "theme", Type = "string", Required = true, Description = "Theme by name or id, for example 'Fantasy'." },
+                new() { Name = "players", Type = "string", Required = true, Description = "Player mode by name or id, for example 'Multiplayer & Co-op'." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts." },
+                new() { Name = "developer", Type = "string", Required = false, Description = "Development group by name or id. Defaults to your own group when the form lists one." },
+                new() { Name = "release", Type = "string", Required = false, DefaultValue = "tbd", Description = "One of: released, early_access, tbd." },
+                new() { Name = "release_date", Type = "string", Required = false, Description = "YYYY-MM-DD. Required for released and early_access." },
+                new() { Name = "homepage", Type = "string", Required = false, Description = "Homepage URL." },
+                new() { Name = "tags", Type = "string", Required = false, Description = "Comma-separated tags, at most 400 characters." },
+                new() { Name = "icon_path", Type = "string", Required = false, Description = "Icon image, 64x64 or larger, up to 1 MB." },
+                new() { Name = "header_path", Type = "string", Required = false, Description = "Header image for the top of the page, 950x150 recommended, up to 1 MB." }
+            ]
+        },
+        new()
+        {
+            Name = "add_images",
+            Description = "Add images to a ModDB mod's image gallery through its image form, one post per image, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run checks every file and title and lists what it would add. It skips images whose title the gallery already has, so a rerun does not add them twice.",
+            IsMutating = true,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "images", Type = "array", Required = true, Description = "List of { path, title, description }: a jpg, png or gif file, a title of at most 80 characters and an optional description of at most 2000." },
+                new() { Name = "tags", Type = "string", Required = false, Description = "Comma-separated tags for every image." }
+            ]
+        },
+        new()
+        {
             Name = "validate_archive",
             Description = "Validate a local mod archive against ModDB format and size recommendations and compute SHA-256.",
             IsMutating = false,
@@ -504,6 +542,12 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
 
             case "update_mod_page":
                 return await UpdateModPageAsync(parameters, dryRun, ct);
+
+            case "create_mod_page":
+                return await CreateModPageAsync(parameters, dryRun, ct);
+
+            case "add_images":
+                return await AddImagesAsync(parameters, dryRun, ct);
 
             case "validate_archive":
             {

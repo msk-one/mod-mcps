@@ -223,9 +223,18 @@ public sealed partial record ModDbForm(
         var doc = new HtmlDocument();
         doc.LoadHtml(page.Html);
 
-        var errors = new List<string>();
+        var formStillThere = doc.DocumentNode.SelectSingleNode($"//form[@name='{formName}']") is not null;
         var tooltip = doc.DocumentNode.SelectSingleNode(
             "//div[contains(concat(' ', normalize-space(@class), ' '), ' tooltip ') and contains(concat(' ', normalize-space(@class), ' '), ' errortooltip ')]");
+        // ModDB shows "is currently awaiting authorisation" in the same red tooltip on the new item's own page.
+        // That notice, on a page without the form, is a success; any other tooltip is an error.
+        if (tooltip is not null && !formStillThere
+            && Clean(tooltip).Contains("is currently awaiting authorisation", StringComparison.OrdinalIgnoreCase))
+        {
+            tooltip = null;
+        }
+
+        var errors = new List<string>();
         if (tooltip is not null)
         {
             var items = tooltip.SelectNodes(".//ul/li");
@@ -245,7 +254,6 @@ public sealed partial record ModDbForm(
 
         var awaiting = page.Html.Contains("is currently awaiting authorisation", StringComparison.OrdinalIgnoreCase);
         var hasFileToggle = doc.DocumentNode.SelectSingleNode("//a[@id='downloadmirrorstoggle']") is not null;
-        var formStillThere = doc.DocumentNode.SelectSingleNode($"//form[@name='{formName}']") is not null;
         var statusOk = (int)page.Status is >= 200 and < 300;
         var isFileForm = formName == "downloadsform";
         var looksDone = isFileForm ? hasFileToggle : !formStillThere;

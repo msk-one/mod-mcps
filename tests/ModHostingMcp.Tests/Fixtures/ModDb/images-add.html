@@ -1,0 +1,15 @@
+<html><body>
+<div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+<form name="mediaform" method="post" action="https://mock.moddb.test/mods/my-mod/images/add/#mediaform" enctype="multipart/form-data">
+<input type="hidden" name="formhash" value="0123456789abcdef0123456789abcdef">
+<input type="hidden" name="youtube" id="mediayoutube" value="">
+<input type="file" name="filedata[]" id="mediafiledata" multiple>
+<input type="text" name="tags" id="mediatags" maxlength="400" value="">
+<input type="text" name="name" id="medianame" maxlength="80" required value="">
+<textarea name="summary" id="mediasummary"></textarea>
+<input type="submit" name="media" value="Save media">
+</form>
+<script>
+$("#mediasummary").formCounter(2000, 0, "");
+</script>
+</body></html>
