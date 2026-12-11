@@ -32,8 +32,9 @@ public sealed class ModHostingPrompts
         return $"""
             Help the user cross-post '{mod_name}' (for '{game_domain}') to Nexus Mods and ModDB using ModHosting MCP:
             1. Read the repository README.md and CHANGELOG.md (or draft concise copy if missing).
-            2. Call `create_mod` with `dry_run=false` for both `nexusmods` and `moddb` to produce validated BBCode creation kits and direct `/mods/add` links.
-            3. Draft a unified `mod-manifest.json` using the `modmcp://manifest/template` resource so future version releases can be published with one command.
+            2. For ModDB, call `run_site_action` with site `moddb` and action `create_mod_page` as a dry run, show the user the planned values, and run it live only after they approve; then add at least 5 images with `add_images`, and tell the user to press Go Live on the page.
+            3. For Nexus Mods, call `create_mod` with `dry_run=false` for `nexusmods` to produce a validated BBCode creation kit and the `/mods/add` link for the user to submit.
+            4. Draft a unified `mod-manifest.json` using the `modmcp://manifest/template` resource so future version releases can be published with one command.
             """;
     }
 

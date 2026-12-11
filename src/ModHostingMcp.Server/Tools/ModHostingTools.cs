@@ -112,7 +112,7 @@ public sealed class ModHostingTools
     }
 
     [McpServerTool(Name = "create_mod", Destructive = false)]
-    [Description("Create a new mod page on sites supporting programmatic creation, or generate a validated BBCode Creation Staging Kit with direct web submission links on web-only sites (NexusMods, ModDB). Defaults to dry_run=true.")]
+    [Description("Generate a validated BBCode Creation Staging Kit with the direct web submission link for a new mod page. On ModDB, the site action create_mod_page (through run_site_action) registers the page directly instead. Defaults to dry_run=true.")]
     public async Task<string> CreateMod(
         [Description("Target site ID ('nexusmods' or 'moddb').")] string site,
         [Description("Mod title.")] string name,

@@ -13,7 +13,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
-    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes through an adapter for each site. The Nexus Mods adapter uses the official API. The ModDB adapter works on top of ModDB's own submission system, filling its forms with your signed-in session. Steam Workshop, CurseForge and Modrinth adapters are coming next.">
+    <img src="docs/images/how-it-works-light.svg" width="900" alt="How ModHosting MCP works: you ask, it shows a dry run, you say OK, then it publishes through an adapter for each site. The Nexus Mods adapter uses the official API. The ModDB adapter works on top of ModDB's submission system, filling its forms with your signed-in session to create and edit the page, add images, upload files and post news. Steam Workshop, CurseForge and Modrinth adapters are coming next.">
   </picture>
 </p>
 
@@ -112,11 +112,11 @@ dotnet run --project src/ModHostingMcp.Client -c Release -- auth
 
 | Tool | What it does |
 | --- | --- |
-| `list_sites` | Lists the site adapters and what each can do through its API |
+| `list_sites` | Lists the site adapters and what each can do |
 | `validate_auth` | Checks the credentials for each site |
 | `get_mod` | Reads a mod's name, version, author and stats |
 | `list_mod_files` | Lists a mod's files |
-| `create_mod` | Prepares a new mod page. Neither site has an API for this, so it builds the kit for the form |
+| `create_mod` | Builds the kit for a new mod page's website form. For ModDB, the `create_mod_page` site action registers the page directly |
 | `publish_release` | Uploads a new version, or prepares the release kit where no upload is possible (ModDB without `MODDB_FREEMAN_COOKIE`) |
 | `update_changelog` | Adds changelog entries for a version |
 | `plan_sync` | Checks a `mod-manifest.json` and its build files, optionally against the live versions, and plans what to publish where |
@@ -130,11 +130,11 @@ The shared tools read one `mod-manifest.json` that describes the mod and where i
 | | Nexus Mods (`nexusmods`) | ModDB (`moddb`) |
 | --- | --- | --- |
 | Read a mod and its files | API v1, GraphQL v2 and API v3 | Public pages and RSS feeds |
-| Create a mod page | Kit for the website form | Kit for the website form |
-| Upload files and versions | API v3: single-part up to 100 MiB, multipart above | New file entry through the web form; release kit without `MODDB_FREEMAN_COOKIE` |
+| Create a mod page | Kit for the website form; API support is coming soon | Add-mod form, with `create_mod_page` |
+| Upload files and versions | API v3: single-part up to 100 MiB, multipart above. The version a new upload replaces is archived | New file entry through the web form; release kit without `MODDB_FREEMAN_COOKIE` |
 | Changelogs | API v3 | News article through the web form; kit without `MODDB_FREEMAN_COOKIE` |
 | Page description and summary | Read, diff and publish through API v3 | Edit form, with `update_mod_page` |
-| Gallery images | Read through API v3; uploads are web-only | Not supported |
+| Gallery images | Read through API v3; uploads are web-only | Image form, with `add_images` |
 
 An AI client calls these through `run_site_action`, with the site, the action and its parameters as JSON, and `list_site_actions` lists the parameters. The client CLI's `action` command does the same from a terminal.
 
@@ -154,19 +154,23 @@ An AI client calls these through `run_site_action`, with the site, the action an
 | `diff_mod_description` | Compares a local description with the live one |
 | `update_mod_description` | Publishes a description or summary, dry run first |
 
+`add_changelog` and `prepare_mod_page_kit` are the Nexus Mods forms of the shared `update_changelog` and `create_mod`, with Nexus-specific parameters.
+
 **ModDB actions**
 
 | Action | What it does |
 | --- | --- |
 | `parse_mod_page` | Reads a mod page's public details |
 | `list_rss_updates` | Reads a mod's downloads or news RSS feed |
+| `create_mod_page` | Registers a new mod page through the add-mod form. Needs `MODDB_FREEMAN_COOKIE` |
+| `add_images` | Adds images to the mod's gallery, one post per image. Needs `MODDB_FREEMAN_COOKIE` |
 | `update_mod_page` | Edits the mod's description (from a Markdown file) and summary through its edit form. Needs `MODDB_FREEMAN_COOKIE` |
 | `prepare_release_kit` | Checks an archive and builds the kit for the upload form. This is what `publish_release` and `update_changelog` write when `MODDB_FREEMAN_COOKIE` is not set |
 | `validate_archive` | Checks an archive against ModDB's format and size advice and hashes it |
 
 ### Pushing a new file version to Nexus Mods
 
-`push_file_version` uploads a local archive or installer (`archive_path`) as the newest version of an existing file. Take the file ID from `list_mod_files`; it identifies the mod too, so you don't pass a mod ID. By default the mod's version changes to match (`update_mod_version`), and the version it replaces moves to the archived files on the mod's Files tab (`archive_existing_file`). Set either to `false` to skip it. ModHosting MCP only sends `primary_mod_manager_download` and `allow_mod_manager_download` when you set them, so if the file is the mod's default download, the new version stays the default.
+`push_file_version` uploads a local archive or installer (`archive_path`) as the newest version of an existing file. Take the file ID from `list_mod_files`; it identifies the mod too, so you don't pass a mod ID. By default the mod's version changes to match (`update_mod_version`), and the version it replaces moves to the archived files on the mod's Files tab (`archive_existing_file`). Set either to `false` to skip it. If you leave out `primary_mod_manager_download` and `allow_mod_manager_download`, the new version keeps the file's current settings, so a file that is the mod's default download stays the default.
 
 ```bash
 dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods push_file_version --args '{"file_id":"<file id>","archive_path":"RiverwoodMarketStalls-2.1.0.7z","name":"Riverwood Market Stalls","version":"2.1.0","update_mod_version":true,"archive_existing_file":true,"description":"Main file for 2.1.0."}'
@@ -195,15 +199,15 @@ dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods upd
 
 ### Publishing to ModDB
 
-ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release`, `update_changelog`, `create_mod_page`, `add_images` and `update_mod_page` load ModDB's own web forms and post them as the signed-in member, at most one request a second. Every run checks the values against the form's limits first, and a dry run only reads the forms.
+ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release`, `update_changelog`, `create_mod_page`, `add_images` and `update_mod_page` load ModDB's web forms and post them as the signed-in member, at most one request a second. Every run checks the values against the form's limits first, and a dry run only reads the forms.
 
-* `publish_release` adds a new file entry with the version in its name. It uploads the build from `archive_path`, or asks ModDB to fetch `archive_url` (or the manifest's `artifact.url`), which files over 30 GB need. With `archive_url` set, no local file is needed, and a manifest can leave out `artifact.path` when all its targets fetch from a URL. A new file needs a preview image: `preview_image_path`, or `previewImage` under `targets.moddb` in the manifest.
-* `update_changelog` posts the changelog as a News article. It needs a preview image too, and takes it only from `preview_image_path`.
-* `create_mod_page` (site action) registers a new mod page through ModDB's add-mod form: name, summary, game, genre, theme, players, release state, homepage, tags, description, logo, icon and header. It looks the game up with ModDB's own game search, so pass the game's name as ModDB lists it or its numeric id, and it refuses when you already have a mod with the same name. ModDB keeps a new page as a draft until it has 5 images and you press Go Live on the page, which sends it to ModDB staff for approval.
+* `publish_release` adds a new file entry with the version in its name. It uploads the build from `archive_path`, or asks ModDB to fetch `archive_url` (or the manifest's `artifact.url`), which is required for files over 30 GB. With `archive_url` set, no local file is needed, and a manifest can leave out `artifact.path` when all its targets fetch from a URL. A new file needs a preview image: `preview_image_path`, or `previewImage` under `targets.moddb` in the manifest.
+* `update_changelog` posts the changelog as a News article. It needs a preview image too, from `preview_image_path`; this tool does not read the manifest.
+* `create_mod_page` (site action) registers a new mod page through ModDB's add-mod form: name, summary, game, genre, theme, players, release state, homepage, tags, description, logo, icon and header. It looks the game up with ModDB's game search, so pass the game's name as ModDB lists it or its numeric id, and it refuses when you already have a mod with the same name. ModDB keeps a new page as a draft until it has 5 images and you press Go Live on the mod's page on moddb.com, which sends it to ModDB staff for approval.
 * `add_images` (site action) adds images to a mod's gallery, one post per image with its own title and description. It skips titles the gallery already has, so a rerun does not add an image twice.
-* `update_mod_page` posts the mod's edit form back whole with only the description and summary changed. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. Images stay as they are.
+* `update_mod_page` posts the mod's edit form back whole with only the description and summary changed. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. The page's images are not touched.
 
-ModDB staff may review new files, articles and edits before they show publicly. The result then says it is awaiting authorisation.
+ModDB staff may review new files, articles and edits before they show publicly. The tool's result then says the item is "awaiting authorisation", in ModDB's words.
 
 To get the cookie, sign in at moddb.com with any method (password, Steam, Google, Twitter or Facebook), then copy the value of the cookie named `freeman` for `www.moddb.com` from your browser's storage or cookies panel. It is a full session for your account, so treat it like a password. When it expires, `validate_auth` says so and you copy a fresh one.
 
@@ -215,7 +219,7 @@ security add-generic-password -a "$USER" -s MODDB_FREEMAN_COOKIE -w
 export MODDB_FREEMAN_COOKIE="$(security find-generic-password -a "$USER" -s MODDB_FREEMAN_COOKIE -w)"
 ```
 
-Pass it to the server like the Nexus Mods key, for example with `-e MODDB_FREEMAN_COOKIE="$MODDB_FREEMAN_COOKIE"` in `claude mcp add`. The cookie is sent only to `www.moddb.com`, never to the upload host, and tools show it only masked.
+Pass it to the server like the Nexus Mods key, for example with `-e MODDB_FREEMAN_COOKIE="$MODDB_FREEMAN_COOKIE"` in `claude mcp add`. The cookie is sent only to `www.moddb.com`, never to ModDB's upload server (`upload.moddb.com`), and tools show it only masked.
 
 Without the cookie, `publish_release` and `update_changelog` write the kit described above, and the result says how to set the cookie.
 
@@ -230,15 +234,16 @@ Without the cookie, `publish_release` and `update_changelog` write the kit descr
 The server also offers three prompts, which give the AI client a step-by-step plan:
 
 * `release_mod_wizard`: check, dry-run and publish a release on the sites you pick.
-* `cross_post_mod`: set up a new mod on Nexus Mods and ModDB from a local repository.
+* `cross_post_mod`: set up a new mod on Nexus Mods and ModDB from a local repository: the ModDB page directly, the Nexus Mods page as a kit.
 * `audit_mod_pages`: compare the live pages with `mod-manifest.json` to find version drift.
 
 ## What it can't do
 
-* **Creating a mod page.** Neither site has an API for it, so `create_mod` builds the kit and you submit the form.
+* **Creating a mod page on Nexus Mods.** `create_mod` builds the kit and you submit the form on the website. Creating it through the API is coming soon.
 * **Uploading gallery images to Nexus Mods.** The v3 API has no image upload. Upload them on the website, then `get_mod_page` returns their URLs by title.
-* **Deleting or archiving a whole file on Nexus Mods.** The v3 API can rename a file and archive the version a new upload replaces, but not remove a file.
-* **Replacing a ModDB file in place.** Each release is a new file entry. Creating a mod page on ModDB is kit only, as above.
+* **Deleting files on either site, or archiving a Nexus Mods file on its own.** Archiving works for the version a new upload replaces, which `push_file_version` and `publish_release` do by default. The Nexus Mods v3 API has no call to delete a file or to archive one without uploading a new version.
+* **Replacing a ModDB file in place.** Each release is a new file entry.
+* **Pressing Go Live on a new ModDB page.** You press it on the website, and it sends the page to ModDB staff for approval.
 
 ## Adding a site
 
@@ -248,7 +253,7 @@ Each site is one class that implements [`IModSiteAdapter`](src/ModHostingMcp.Cor
 
 * **Credentials:** the Nexus Mods API key comes from the `NEXUSMODS_API_KEY` environment variable, and the ModDB session cookie from `MODDB_FREEMAN_COOKIE`. Tools and `auth` show them only masked.
 * **Dry run by default:** every tool that changes something defaults to `dry_run=true`. Set `MODMCP_DEFAULT_DRY_RUN=false` only if you want writes to run live without `dry_run=false` on each call.
-* **Your own permissions:** ModHosting MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
+* **Account permissions:** ModHosting MCP acts as the account that owns the key. It can't do anything on Nexus Mods that account can't do on the website.
 * **ModDB:** when ModDB answers 403, 429 or 503 with a CAPTCHA or Cloudflare challenge page, ModHosting MCP stops and does not retry or try to get past it. Writes go through the same add and edit form pages you use on the website, signed in as the member whose cookie you set, so they can do only what that member can do.
 
 ## Environment variables
@@ -257,7 +262,7 @@ Each site is one class that implements [`IModSiteAdapter`](src/ModHostingMcp.Cor
 | --- | --- |
 | `NEXUSMODS_API_KEY` | Personal API key from your Nexus Mods account settings, sent in the `apikey` header |
 | `MODMCP_DEFAULT_DRY_RUN` | `true` by default. `false` lets write tools run live without `dry_run=false` on each call |
-| `MODMCP_SITES` | Comma-separated list of the site adapters to enable, for example `nexusmods,moddb` |
+| `MODMCP_SITES` | Comma-separated list of the site adapters to enable, for example `nexusmods,moddb`. Unset enables all of them |
 | `MODMCP_TRANSPORT` | `stdio` (default) or `http` |
 | `NEXUSMODS_API_BASE` | Override for the Nexus Mods v3 base URL (default `https://api.nexusmods.com/v3`) |
 | `MODDB_FREEMAN_COOKIE` | The `freeman` cookie from a signed-in `www.moddb.com` session. Enables direct publishing to ModDB |
@@ -271,11 +276,11 @@ On a public Nexus Mods page, `get_mod_page` and `diff_mod_description` work with
 
 ### Can it delete my files or my mod?
 
-No. ModHosting MCP makes no delete calls to either site. The closest it comes is archiving the version a new upload replaces, which `push_file_version` and `publish_release` do by default. Pass `archive_existing_file=false` to keep that version where it is.
+No. ModHosting MCP makes no delete calls to either site. The closest it comes is archiving, on Nexus Mods, the version a new upload replaces, which `push_file_version` and `publish_release` do by default. Pass `archive_existing_file=false` to keep that version where it is.
 
 ### What do I do when a live update stops because the page changed?
 
-Someone edited the page on the website after your dry run. Run `diff_mod_description` to see the change, merge it into your local file if you want to keep it, and run a new dry run.
+Someone edited the page on the website after your dry run. On Nexus Mods, run `diff_mod_description` to see the change, merge it into your local file if you want to keep it, and run a new dry run. On ModDB, run `update_mod_page` as a new dry run, check its changes and pass its new `form_sha256`.
 
 ### Is this affiliated with Nexus Mods or ModDB?
 
