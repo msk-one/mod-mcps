@@ -31,10 +31,16 @@
 | "List the gallery images on the page with their URLs" | `get_mod_page` |
 | "Add the 2.1.0 changelog on Nexus Mods and ModDB" | `update_changelog` |
 | "Update our ModDB description from this Markdown file" | `update_mod_page` through `run_site_action`, dry run first |
+| "Create a ModDB page for this mod and add these screenshots" | `create_mod_page`, then `add_images`, dry run first |
+| "Upload 2.1.0 to ModDB from our download link" | `publish_release` with `archive_url` |
 | "Is the manifest's version live on every site?" | `plan_sync` |
 
 <p align="center">
   <img src="docs/images/push-file-version.svg" width="860" alt="Terminal: a dry run of push_file_version validates the archive and lists the three API calls it will make, then the live run uploads it as version 2.1.0. Sample values.">
+</p>
+
+<p align="center">
+  <img src="docs/images/create-mod-page.svg" width="860" alt="Terminal: a dry run of create_mod_page finds the game with ModDB's game search, checks that no mod has the same name and that every value fits the form, then the live run registers the page on ModDB. Sample values.">
 </p>
 
 Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action and no signed-in session is available, ModHosting MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page. The kit goes to `.modmcp/staging/<site>/<version>/` as `release-kit.json`, `INSTRUCTIONS.md` and, when there is a description, `description.bbcode`.
@@ -189,11 +195,12 @@ dotnet run --project src/ModHostingMcp.Client -c Release -- action nexusmods upd
 
 ### Publishing to ModDB
 
-ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release`, `update_changelog` and `update_mod_page` load ModDB's own web forms and post them as the signed-in member, at most one request a second. Every run checks the values against the form's limits first, and a dry run only reads the forms.
+ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release`, `update_changelog`, `create_mod_page`, `add_images` and `update_mod_page` load ModDB's own web forms and post them as the signed-in member, at most one request a second. Every run checks the values against the form's limits first, and a dry run only reads the forms.
 
 * `publish_release` adds a new file entry with the version in its name. It uploads the build from `archive_path`, or asks ModDB to fetch `archive_url` (or the manifest's `artifact.url`), which files over 30 GB need. With `archive_url` set, no local file is needed, and a manifest can leave out `artifact.path` when all its targets fetch from a URL. A new file needs a preview image: `preview_image_path`, or `previewImage` under `targets.moddb` in the manifest.
-* `update_changelog` posts the changelog as a News article.
-* `create_mod_page` (site action) registers a new mod page through ModDB's add-mod form: name, summary, game, genre, theme, players, release state, homepage, tags, description and images. It looks the game up with ModDB's own game search and refuses when you already have a mod with the same name. ModDB staff approve new mod pages before they appear publicly. It needs a preview image too, and takes it only from `preview_image_path`.
+* `update_changelog` posts the changelog as a News article. It needs a preview image too, and takes it only from `preview_image_path`.
+* `create_mod_page` (site action) registers a new mod page through ModDB's add-mod form: name, summary, game, genre, theme, players, release state, homepage, tags, description, logo, icon and header. It looks the game up with ModDB's own game search, so pass the game's name as ModDB lists it or its numeric id, and it refuses when you already have a mod with the same name. ModDB keeps a new page as a draft until it has 5 images and you press Go Live on the page, which sends it to ModDB staff for approval.
+* `add_images` (site action) adds images to a mod's gallery, one post per image with its own title and description. It skips titles the gallery already has, so a rerun does not add an image twice.
 * `update_mod_page` posts the mod's edit form back whole with only the description and summary changed. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. Images stay as they are.
 
 ModDB staff may review new files, articles and edits before they show publicly. The result then says it is awaiting authorisation.
